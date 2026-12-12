@@ -3,15 +3,23 @@ package com.example
 import com.example.data.local.BuiltInCatalog
 import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
+import com.example.engine.VideoFrameExtractor
 import com.example.model.ActivityKeyframe
 import com.example.model.AspectRatioMode
+import com.example.model.AudioSourceType
+import com.example.model.AudioTrackItem
 import com.example.model.CharacterCategory
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.LayerAnimationType
 import com.example.model.ProjectCategory
 import com.example.model.SceneKeyframe
 import com.example.model.StudioProject
+import com.example.model.TextFontFamily
+import com.example.model.TextOverlayItem
+import com.example.model.TextTrackType
 import com.example.model.VectorShapeKind
+import com.example.model.VideoLayer
 import com.example.model.VoiceChangerPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -240,6 +248,59 @@ class ExampleUnitTest {
         assertEquals(3600f, longProject.durationSec, 0.01f)
         assertTrue(longProject.sceneKeyframes[0].isLocked)
         assertFalse(longProject.sceneKeyframes[1].isLocked)
+    }
+
+    @Test
+    fun `video layer audio controls text styling and layer animations behave accurately`() {
+        val video = VideoLayer(
+            id = "v1",
+            name = "Clip 1",
+            filePath = "/tmp/clip.mp4",
+            sourceDurationSec = 12f
+        )
+        assertEquals(0f, video.cropLeft, 0.001f)
+        assertEquals(1f, video.cropRight, 0.001f)
+        assertEquals(1f, video.speed, 0.001f)
+        assertFalse(video.isMuted)
+
+        val audio = AudioTrackItem(
+            id = "a1",
+            title = "Dialogue",
+            sourceType = AudioSourceType.VOICE_RECORDING,
+            filePath = "/tmp/v.wav",
+            fadeInSec = 0.5f,
+            fadeOutSec = 0.5f,
+            syncedCharacterId = "char_1"
+        )
+        assertEquals(0.5f, audio.fadeInSec, 0.001f)
+        assertEquals("char_1", audio.syncedCharacterId)
+
+        val text = TextOverlayItem(
+            id = "t1",
+            trackType = TextTrackType.CENTER_CAPTION,
+            text = "Namaste",
+            fontFamily = TextFontFamily.SERIF,
+            posX = 0.45f,
+            posY = 0.35f,
+            animation = LayerAnimationType.POP
+        )
+        assertEquals(TextFontFamily.SERIF, text.fontFamily)
+        assertEquals(0.45f, text.posX!!, 0.001f)
+
+        val fadeStart = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.FADE, 0f)
+        val fadeSettled = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.FADE, 1.0f)
+        assertEquals(0f, fadeStart.alphaMul, 0.01f)
+        assertEquals(1f, fadeSettled.alphaMul, 0.01f)
+
+        val popStart = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.POP, 0f)
+        val popSettled = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.POP, 1.0f)
+        assertTrue(popStart.scaleMul < 0.5f)
+        assertEquals(1f, popSettled.scaleMul, 0.01f)
+
+        val slideLeft = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.SLIDE_LEFT, 0f)
+        val slideRight = VideoFrameExtractor.evaluateAnimation(LayerAnimationType.SLIDE_RIGHT, 0f)
+        assertTrue(slideLeft.offsetXNorm < 0f)
+        assertTrue(slideRight.offsetXNorm > 0f)
     }
 }
 

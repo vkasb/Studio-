@@ -300,7 +300,8 @@ object VectorSceneRenderer {
         stageWidth: Float,
         stageHeight: Float,
         timeSec: Float,
-        isSelected: Boolean = false
+        isSelected: Boolean = false,
+        animTimeSec: Float = timeSec
     ) {
         if (timeSec < prop.startTimeSec || timeSec > prop.endTimeSec) return
         val eval = ChromaToonsSpriteRig.evaluateActivity(
@@ -321,10 +322,11 @@ object VectorSceneRenderer {
             baseRotationDeg = prop.rotationDeg
         )
 
-        val x = eval.x * stageWidth
-        val y = eval.y * stageHeight
-        val baseSize = minOf(stageWidth, stageHeight) * 0.16f * eval.scale
-        val alphaVal = (prop.opacity * 255).toInt().coerceIn(0, 255)
+        val animState = VideoFrameExtractor.evaluateAnimation(prop.animation, animTimeSec - prop.startTimeSec)
+        val x = (eval.x + animState.offsetXNorm) * stageWidth
+        val y = (eval.y + animState.offsetYNorm) * stageHeight
+        val baseSize = minOf(stageWidth, stageHeight) * 0.16f * eval.scale * animState.scaleMul
+        val alphaVal = (prop.opacity * animState.alphaMul * 255).toInt().coerceIn(0, 255)
         paint.alpha = alphaVal
         textPaint.alpha = alphaVal
 
@@ -344,12 +346,24 @@ object VectorSceneRenderer {
             PropSourceType.LOCAL_IMAGE_FILE, PropSourceType.ONLINE_CACHED_IMAGE -> {
                 val bmp = loadCachedBitmap(prop.glyphOrPath)
                 if (bmp != null) {
-                    val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                    val cl = prop.cropLeft.coerceIn(0f, 0.85f)
+                    val ct = prop.cropTop.coerceIn(0f, 0.85f)
+                    val cr = prop.cropRight.coerceIn(cl + 0.1f, 1f)
+                    val cb = prop.cropBottom.coerceIn(ct + 0.1f, 1f)
+                    val srcRect = Rect(
+                        (cl * bmp.width).toInt().coerceIn(0, bmp.width - 1),
+                        (ct * bmp.height).toInt().coerceIn(0, bmp.height - 1),
+                        (cr * bmp.width).toInt().coerceIn(1, bmp.width),
+                        (cb * bmp.height).toInt().coerceIn(1, bmp.height)
+                    )
+                    val srcW = (srcRect.width()).coerceAtLeast(1).toFloat()
+                    val srcH = (srcRect.height()).coerceAtLeast(1).toFloat()
+                    val aspect = srcW / srcH
                     val drawW = baseSize * 1.4f * aspect.coerceIn(0.4f, 2.2f)
                     val drawH = baseSize * 1.4f
                     canvas.drawBitmap(
                         bmp,
-                        null,
+                        srcRect,
                         RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f),
                         paint
                     )
@@ -382,14 +396,30 @@ object VectorSceneRenderer {
         overlay: TextOverlayItem,
         stageWidth: Float,
         stageHeight: Float,
-        timeSec: Float
+        timeSec: Float,
+        isSelected: Boolean = false,
+        animTimeSec: Float = timeSec
     ) {
         if (timeSec < overlay.startTimeSec || timeSec > overlay.endTimeSec || overlay.text.isBlank()) return
 
+        val animState = VideoFrameExtractor.evaluateAnimation(overlay.animation, animTimeSec - overlay.startTimeSec)
         val scaleFactor = minOf(stageWidth, stageHeight) / 420f
-        textPaint.color = overlay.textColorHex.toInt()
-        textPaint.textSize = (overlay.fontSizeSp * scaleFactor).coerceAtLeast(18f)
-        textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val alphaVal = (overlay.opacity * animState.alphaMul * 255f).toInt().coerceIn(0, 255)
+        val baseColor = overlay.textColorHex.toInt()
+        textPaint.color = Color.argb(
+            (Color.alpha(baseColor) * alphaVal / 255).coerceIn(0, 255),
+            Color.red(baseColor),
+            Color.green(baseColor),
+            Color.blue(baseColor)
+        )
+        textPaint.textSize = (overlay.fontSizeSp * scaleFactor * overlay.scale * animState.scaleMul).coerceAtLeast(14f)
+        textPaint.typeface = when (overlay.fontFamily) {
+            com.example.model.TextFontFamily.DEFAULT -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            com.example.model.TextFontFamily.SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            com.example.model.TextFontFamily.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            com.example.model.TextFontFamily.CASUAL -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+            com.example.model.TextFontFamily.CURSIVE_BOLD -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+        }
         textPaint.textAlign = Paint.Align.LEFT
 
         val maxTextW = (stageWidth * 0.86f).toInt().coerceAtLeast(100)
@@ -405,22 +435,48 @@ object VectorSceneRenderer {
         val padY = 14f * scaleFactor * 0.5f
         val boxW = maxTextW + padX * 2f
         val boxH = layout.height + padY * 2f
-        val left = (stageWidth - boxW) / 2f
 
-        val top = when (overlay.trackType) {
-            TextTrackType.HEADLINE_BANNER -> stageHeight * 0.06f
-            TextTrackType.CENTER_CAPTION -> stageHeight * 0.50f - boxH * 0.5f
-            TextTrackType.DIALOGUE_SUBTITLE -> stageHeight * 0.82f - boxH * 0.5f
-            TextTrackType.BOTTOM_WATERMARK -> stageHeight * 0.92f - boxH * 0.5f
+        val defaultYNorm = when (overlay.trackType) {
+            TextTrackType.HEADLINE_BANNER -> 0.12f
+            TextTrackType.CENTER_CAPTION -> 0.50f
+            TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
+            TextTrackType.BOTTOM_WATERMARK -> 0.92f
         }
-
-        paint.style = Paint.Style.FILL
-        paint.color = overlay.bgColorHex.toInt()
-        canvas.drawRoundRect(RectF(left, top, left + boxW, top + boxH), 14f * scaleFactor * 0.5f, 14f * scaleFactor * 0.5f, paint)
+        val cx = ((overlay.posX ?: 0.5f) + animState.offsetXNorm) * stageWidth
+        val cy = ((overlay.posY ?: defaultYNorm) + animState.offsetYNorm) * stageHeight
 
         canvas.save()
-        canvas.translate(left + padX, top + padY)
+        canvas.translate(cx, cy)
+        canvas.rotate(overlay.rotationDeg)
+
+        if (overlay.hasBackground) {
+            paint.style = Paint.Style.FILL
+            val bg = overlay.bgColorHex.toInt()
+            paint.color = Color.argb(
+                (Color.alpha(bg) * alphaVal / 255).coerceIn(0, 255),
+                Color.red(bg),
+                Color.green(bg),
+                Color.blue(bg)
+            )
+            canvas.drawRoundRect(
+                RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f),
+                14f * scaleFactor * 0.5f,
+                14f * scaleFactor * 0.5f,
+                paint
+            )
+        }
+
+        canvas.save()
+        canvas.translate(-maxTextW / 2f, -layout.height / 2f)
         layout.draw(canvas)
+        canvas.restore()
+
+        if (isSelected) {
+            val strokeScale = (minOf(stageWidth, stageHeight) / 1080f).coerceAtLeast(1f)
+            strokePaint.color = Color.parseColor("#00E5FF")
+            strokePaint.strokeWidth = 2.5f * strokeScale
+            canvas.drawRoundRect(RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f), 8f, 8f, strokePaint)
+        }
         canvas.restore()
     }
 

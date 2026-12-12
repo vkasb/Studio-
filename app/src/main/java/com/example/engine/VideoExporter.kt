@@ -189,7 +189,8 @@ class VideoExporter(private val context: Context) {
                         timeSec = timeSec,
                         audioAmplitude = amp,
                         context = context,
-                        showSelectionOverlay = false
+                        showSelectionOverlay = false,
+                        exactForExport = true
                     )
                     val ptsNs = frame * 1_000_000_000L / fps
                     eglHelper?.drawBitmapFrame(frameBitmap, ptsNs)
@@ -205,7 +206,8 @@ class VideoExporter(private val context: Context) {
                             timeSec = timeSec,
                             audioAmplitude = amp,
                             context = context,
-                            showSelectionOverlay = false
+                            showSelectionOverlay = false,
+                            exactForExport = true
                         )
                     } finally {
                         inputSurface.unlockCanvasAndPost(surfCanvas)
@@ -350,13 +352,13 @@ class VideoExporter(private val context: Context) {
                 val amp = if (frame < audioEnvelope.size) audioEnvelope[frame] else 0f
                 if (useEgl) {
                     frameCanvas.drawColor(android.graphics.Color.BLACK)
-                    StudioStageRenderer.renderFrame(frameCanvas, project, width.toFloat(), height.toFloat(), timeSec, amp, context = context, showSelectionOverlay = false)
+                    StudioStageRenderer.renderFrame(frameCanvas, project, width.toFloat(), height.toFloat(), timeSec, amp, context = context, showSelectionOverlay = false, exactForExport = true)
                     eglHelper?.drawBitmapFrame(frameBitmap, frame * 1_000_000_000L / fps)
                 } else {
                     val c = inputSurface.lockCanvas(null)
                     try {
                         c.drawColor(android.graphics.Color.BLACK)
-                        StudioStageRenderer.renderFrame(c, project, width.toFloat(), height.toFloat(), timeSec, amp, context = context, showSelectionOverlay = false)
+                        StudioStageRenderer.renderFrame(c, project, width.toFloat(), height.toFloat(), timeSec, amp, context = context, showSelectionOverlay = false, exactForExport = true)
                     } finally {
                         inputSurface.unlockCanvasAndPost(c)
                     }
@@ -443,7 +445,7 @@ class VideoExporter(private val context: Context) {
                 val envIdx = (t * 30f).toInt()
                 val amp = if (envIdx < audioEnvelope.size) audioEnvelope[envIdx] else 0f
                 canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-                StudioStageRenderer.renderFrame(canvas, project, width.toFloat(), height.toFloat(), t, amp, context = context, showSelectionOverlay = false)
+                StudioStageRenderer.renderFrame(canvas, project, width.toFloat(), height.toFloat(), t, amp, context = context, showSelectionOverlay = false, exactForExport = true)
 
                 pngBytes.reset()
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, pngBytes)
@@ -473,7 +475,7 @@ class VideoExporter(private val context: Context) {
         val canvas = Canvas(bmp)
         val envIdx = (playheadSec * 30f).toInt()
         val amp = if (envIdx in audioEnvelope.indices) audioEnvelope[envIdx] else 0f
-        StudioStageRenderer.renderFrame(canvas, project, width.toFloat(), height.toFloat(), playheadSec, amp, context = context, showSelectionOverlay = false)
+        StudioStageRenderer.renderFrame(canvas, project, width.toFloat(), height.toFloat(), playheadSec, amp, context = context, showSelectionOverlay = false, exactForExport = true)
         FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bmp.recycle()
         onProgress(0.9f, "PNG snapshot rendered")
@@ -556,26 +558,59 @@ class VideoExporter(private val context: Context) {
         val mix = FloatArray(totalSamples)
 
         for (track in project.audioTracks) {
-            if (!track.isVisible || track.filePath.isBlank() || !File(track.filePath).exists()) continue
+            if (!track.isVisible || track.isMuted || track.filePath.isBlank() || !File(track.filePath).exists()) continue
             val trackPcm = AudioMixerAndTtsEngine.decodeAudioToMonoPcm(track.filePath, sampleRate)
             if (trackPcm.isEmpty()) continue
+
             val startSample = (track.startTimeSec * sampleRate).toInt().coerceAtLeast(0)
             val maxSamples = (track.durationSec * sampleRate).toInt().coerceAtLeast(1)
+            val trimSamples = (track.trimStartSec * sampleRate).toInt().coerceIn(0, (trackPcm.size - 1).coerceAtLeast(0))
+            val spd = track.speed.coerceIn(0.5f, 2.0f)
             val vol = track.volume.coerceIn(0f, 1.5f)
+            val fadeInSamples = (track.fadeInSec * sampleRate).toInt().coerceAtLeast(0)
+            val fadeOutSamples = (track.fadeOutSec * sampleRate).toInt().coerceAtLeast(0)
 
-            if (track.isBgm) {
-                val endSample = (startSample + maxSamples).coerceAtMost(totalSamples)
-                for (i in startSample until endSample) {
-                    val srcIdx = (i - startSample) % trackPcm.size
-                    mix[i] += trackPcm[srcIdx] * vol
-                }
+            val availSrcSamples = (trackPcm.size - trimSamples).coerceAtLeast(1)
+            val limit = if (track.isBgm) {
+                minOf(maxSamples, totalSamples - startSample).coerceAtLeast(0)
             } else {
-                val limit = minOf(trackPcm.size, maxSamples)
-                for (i in 0 until limit) {
-                    val dstIdx = startSample + i
-                    if (dstIdx >= totalSamples) break
-                    mix[dstIdx] += trackPcm[i] * vol
+                val maxOutForSrc = (availSrcSamples / spd).toInt()
+                minOf(maxOutForSrc, maxSamples, totalSamples - startSample).coerceAtLeast(0)
+            }
+
+            for (i in 0 until limit) {
+                val dstIdx = startSample + i
+                if (dstIdx >= totalSamples) break
+                val srcPosF = trimSamples + i * spd
+                val srcIdx = if (track.isBgm) {
+                    (srcPosF.toInt() % trackPcm.size)
+                } else {
+                    srcPosF.toInt().coerceIn(0, trackPcm.lastIndex)
                 }
+                val fadeInGain = if (fadeInSamples > 0 && i < fadeInSamples) i.toFloat() / fadeInSamples else 1f
+                val rem = limit - 1 - i
+                val fadeOutGain = if (fadeOutSamples > 0 && rem < fadeOutSamples) (rem.coerceAtLeast(0)).toFloat() / fadeOutSamples else 1f
+                mix[dstIdx] += trackPcm[srcIdx] * vol * fadeInGain * fadeOutGain
+            }
+        }
+
+        for (video in project.videos) {
+            if (!video.isVisible || video.isMuted || video.volume <= 0.01f || video.filePath.isBlank() || !File(video.filePath).exists()) continue
+            val videoPcm = AudioMixerAndTtsEngine.decodeAudioToMonoPcm(video.filePath, sampleRate)
+            if (videoPcm.isEmpty()) continue
+            val startSample = (video.startTimeSec * sampleRate).toInt().coerceAtLeast(0)
+            val clipDurSec = (video.endTimeSec - video.startTimeSec).coerceAtLeast(0.4f)
+            val maxSamples = (clipDurSec * sampleRate).toInt().coerceAtLeast(1)
+            val trimSamples = (video.trimStartSec * sampleRate).toInt().coerceIn(0, (videoPcm.size - 1).coerceAtLeast(0))
+            val spd = video.speed.coerceIn(0.5f, 2.0f)
+            val vol = video.volume.coerceIn(0f, 1.5f)
+            val limit = minOf(maxSamples, totalSamples - startSample).coerceAtLeast(0)
+            val avail = (videoPcm.size - trimSamples).coerceAtLeast(1)
+            for (i in 0 until limit) {
+                val dstIdx = startSample + i
+                if (dstIdx >= totalSamples) break
+                val srcIdx = trimSamples + ((i * spd).toInt() % avail)
+                mix[dstIdx] += videoPcm[srcIdx] * vol
             }
         }
 

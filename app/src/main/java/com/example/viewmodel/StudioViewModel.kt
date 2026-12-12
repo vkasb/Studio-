@@ -17,6 +17,7 @@ import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
 import com.example.engine.ExportResult
 import com.example.engine.VideoExporter
+import com.example.engine.VideoFrameExtractor
 import com.example.model.ActivityKeyframe
 import com.example.model.AspectRatioMode
 import com.example.model.AudioSourceType
@@ -45,6 +46,7 @@ import com.example.model.TextOverlayItem
 import com.example.model.TextTrackType
 import com.example.model.TtsEngineMode
 import com.example.model.VectorShapeKind
+import com.example.model.VideoLayer
 import com.example.model.VoiceChangerPreset
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -140,7 +142,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _magnetSnapEnabled = MutableStateFlow(true)
     val magnetSnapEnabled: StateFlow<Boolean> = _magnetSnapEnabled.asStateFlow()
 
-    // Unified Selected Layer ID across SpriteChar, Character, Shape, Prop, Scene, Text, Audio
+    private val _gridSnapEnabled = MutableStateFlow(false)
+    val gridSnapEnabled: StateFlow<Boolean> = _gridSnapEnabled.asStateFlow()
+
+    private val _timelineZoom = MutableStateFlow(1.0f)
+    val timelineZoom: StateFlow<Float> = _timelineZoom.asStateFlow()
+
+    private val _liveDragHud = MutableStateFlow<String?>(null)
+    val liveDragHud: StateFlow<String?> = _liveDragHud.asStateFlow()
+
+    // Unified Selected Layer ID across SpriteChar, Character, Video, Shape, Prop, Scene, Text, Audio
     private val _selectedLayerId = MutableStateFlow<String?>("sprite_queen_1")
     val selectedLayerId: StateFlow<String?> = _selectedLayerId.asStateFlow()
 
@@ -260,6 +271,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (next) "Magnetic Snap: ON" else "Magnetic Snap: OFF")
     }
 
+    fun toggleGridSnap() {
+        val next = !_gridSnapEnabled.value
+        _gridSnapEnabled.value = next
+        showToast(if (next) "Grid Snap (0.5s): ON" else "Grid Snap: OFF")
+    }
+
+    fun setTimelineZoom(zoom: Float) {
+        _timelineZoom.value = zoom.coerceIn(0.5f, 6.0f)
+    }
+
+    fun beginTimelineDrag() {
+        if (undoStack.size >= 40) undoStack.removeFirst()
+        undoStack.addLast(_project.value)
+        redoStack.clear()
+        _canUndo.value = true
+        _canRedo.value = false
+    }
+
+    fun endTimelineDrag() {
+        _liveDragHud.value = null
+    }
+
+    private fun updateDragHudForClip(id: String, proj: StudioProject) {
+        val span: Pair<Float, Float>? = when {
+            proj.sceneKeyframes.any { it.id == id } -> proj.sceneKeyframes.first { it.id == id }.let { it.timestampSec to (it.timestampSec + it.durationSec) }
+            proj.videos.any { it.id == id } -> proj.videos.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.spriteCharacters.any { it.id == id } -> proj.spriteCharacters.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.characters.any { it.id == id } -> proj.characters.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.shapes.any { it.id == id } -> proj.shapes.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.props.any { it.id == id } -> proj.props.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.textOverlays.any { it.id == id } -> proj.textOverlays.first { it.id == id }.let { it.startTimeSec to it.endTimeSec }
+            proj.audioTracks.any { it.id == id } -> proj.audioTracks.first { it.id == id }.let { it.startTimeSec to (it.startTimeSec + it.durationSec) }
+            else -> null
+        }
+        _liveDragHud.value = span?.let { (s, e) ->
+            "${String.format("%.1fs", s)} → ${String.format("%.1fs", e)}  •  Dur ${String.format("%.1fs", (e - s).coerceAtLeast(0.1f))}"
+        }
+    }
+
     // ==================== UNDO / REDO ====================
 
     fun undo() {
@@ -306,6 +356,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== LOCK & VISIBILITY HELPERS ====================
 
     private fun isLayerLocked(id: String, proj: StudioProject = _project.value): Boolean {
+        proj.videos.firstOrNull { it.id == id }?.let { return it.isLocked }
         proj.spriteCharacters.firstOrNull { it.id == id }?.let { return it.isLocked }
         proj.characters.firstOrNull { it.id == id }?.let { return it.isLocked }
         proj.shapes.firstOrNull { it.id == id }?.let { return it.isLocked }
@@ -319,6 +370,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleLayerLock(id: String) {
         updateProject { proj ->
             proj.copy(
+                videos = proj.videos.map { if (it.id == id) it.copy(isLocked = !it.isLocked) else it },
                 spriteCharacters = proj.spriteCharacters.map { if (it.id == id) it.copy(isLocked = !it.isLocked) else it },
                 characters = proj.characters.map { if (it.id == id) it.copy(isLocked = !it.isLocked) else it },
                 shapes = proj.shapes.map { if (it.id == id) it.copy(isLocked = !it.isLocked) else it },
@@ -335,6 +387,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleLayerVisibility(id: String) {
         updateProject { proj ->
             val updated = proj.copy(
+                videos = proj.videos.map { if (it.id == id) it.copy(isVisible = !it.isVisible) else it },
                 spriteCharacters = proj.spriteCharacters.map { if (it.id == id) it.copy(isVisible = !it.isVisible) else it },
                 characters = proj.characters.map { if (it.id == id) it.copy(isVisible = !it.isVisible) else it },
                 shapes = proj.shapes.map { if (it.id == id) it.copy(isVisible = !it.isVisible) else it },
@@ -378,15 +431,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isRecordingActivity.value = recording
         val proj = _project.value
         val cur = _playheadSec.value
-        val voiceTrack = proj.audioTracks.firstOrNull { !it.isBgm && it.isVisible }
-        val bgmTrack = proj.audioTracks.firstOrNull { it.isBgm && it.isVisible }
+        val voiceTrack = proj.audioTracks.firstOrNull { !it.isBgm && it.isVisible && !it.isMuted }
+        val bgmTrack = proj.audioTracks.firstOrNull { it.isBgm && it.isVisible && !it.isMuted }
         val voiceSeek = if (voiceTrack != null) (cur - voiceTrack.startTimeSec).coerceAtLeast(0f) else 0f
         audioEngine.startTimelineAudioPlayback(
             voicePath = if (voiceTrack != null && cur >= voiceTrack.startTimeSec - 0.1f && cur <= voiceTrack.startTimeSec + voiceTrack.durationSec) voiceTrack.filePath else null,
             voiceVolume = voiceTrack?.volume ?: 1f,
             bgmPath = bgmTrack?.filePath,
             bgmVolume = bgmTrack?.volume ?: 0.35f,
-            seekSec = voiceSeek
+            seekSec = voiceSeek,
+            voiceTrimStartSec = voiceTrack?.trimStartSec ?: 0f,
+            voiceSpeed = voiceTrack?.speed ?: 1.0f,
+            bgmTrimStartSec = bgmTrack?.trimStartSec ?: 0f,
+            bgmSpeed = bgmTrack?.speed ?: 1.0f
         )
 
         playbackJob = viewModelScope.launch {
@@ -454,7 +511,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val totalFrames = (proj.durationSec * 30f).toInt().coerceAtLeast(30)
         val combined = FloatArray(totalFrames)
         for (track in proj.audioTracks) {
-            if (track.isBgm || !track.isVisible || track.filePath.isBlank()) continue
+            if (track.isBgm || !track.isVisible || track.isMuted || track.filePath.isBlank()) continue
             val env = trackEnvelopeCache[track.filePath] ?: run {
                 val (_, e) = audioEngine.analyzeAudioFile(track.filePath)
                 trackEnvelopeCache[track.filePath] = e
@@ -463,11 +520,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (env.isEmpty()) continue
             val startFrame = (track.startTimeSec * 30f).toInt().coerceAtLeast(0)
             val maxFrames = (track.durationSec * 30f).toInt().coerceAtLeast(1)
-            val count = minOf(env.size, maxFrames)
+            val trimFrames = (track.trimStartSec * 30f).toInt().coerceIn(0, (env.size - 1).coerceAtLeast(0))
+            val spd = track.speed.coerceIn(0.5f, 2.0f)
+            val avail = (env.size - trimFrames).coerceAtLeast(1)
+            val count = minOf((avail / spd).toInt().coerceAtLeast(1), maxFrames)
             for (i in 0 until count) {
                 val dst = startFrame + i
                 if (dst >= totalFrames) break
-                val v = (env[i] * track.volume).coerceIn(0f, 1f)
+                val srcIdx = (trimFrames + (i * spd).toInt()).coerceIn(0, env.lastIndex)
+                val v = (env[srcIdx] * track.volume).coerceIn(0f, 1f)
                 if (v > combined[dst]) combined[dst] = v
             }
         }
@@ -564,6 +625,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             upsertPropKeyframe(id, kf)
             if (!_isRecordingActivity.value) showToast("Object keyframe @ ${String.format("%.1fs", t)}")
+            return
+        }
+
+        proj.videos.firstOrNull { it.id == id }?.let { vid ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                vid.activityKeyframes, t, vid.rotationDeg
+            )
+            val kf = ActivityKeyframe(
+                timeSec = t,
+                x = eval.x,
+                y = eval.y,
+                scale = eval.scale,
+                rotationDeg = eval.rotationDeg,
+                flippedHorizontal = eval.flipped
+            )
+            upsertVideoKeyframe(id, kf)
+            if (!_isRecordingActivity.value) showToast("Video keyframe @ ${String.format("%.1fs", t)}")
         }
     }
 
@@ -615,6 +695,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun upsertVideoKeyframe(id: String, kf: ActivityKeyframe) {
+        updateProject(recordUndo = !_isRecordingActivity.value) { proj ->
+            proj.copy(videos = proj.videos.map { vid ->
+                if (vid.id != id) vid
+                else {
+                    val filtered = vid.activityKeyframes.filterNot { abs(it.timeSec - kf.timeSec) < 0.08f }
+                    vid.copy(activityKeyframes = (filtered + kf).sortedBy { it.timeSec })
+                }
+            })
+        }
+    }
+
     fun clearRecordedActivity() {
         val id = _selectedLayerId.value ?: return
         if (isLayerLocked(id)) {
@@ -623,6 +715,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         updateProject { proj ->
             proj.copy(
+                videos = proj.videos.map { if (it.id == id) it.copy(activityKeyframes = emptyList()) else it },
                 spriteCharacters = proj.spriteCharacters.map { if (it.id == id) it.copy(activityKeyframes = emptyList()) else it },
                 characters = proj.characters.map { if (it.id == id) it.copy(activityKeyframes = emptyList()) else it },
                 shapes = proj.shapes.map { if (it.id == id) it.copy(activityKeyframes = emptyList()) else it },
@@ -635,10 +728,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== MAGNETIC TIMELINE CLIP EDITING (VN/CAPCUT STYLE) ====================
 
     private fun collectSnapEdges(proj: StudioProject, excludeId: String?): List<Float> {
-        val edges = ArrayList<Float>(32)
+        val edges = ArrayList<Float>(36)
         edges.add(0f)
         edges.add(_playheadSec.value)
         edges.add(proj.durationSec)
+        proj.videos.forEach {
+            if (it.id != excludeId) {
+                edges.add(it.startTimeSec)
+                edges.add(it.endTimeSec)
+            }
+        }
         proj.sceneKeyframes.forEach {
             if (it.id != excludeId) {
                 edges.add(it.timestampSec)
@@ -685,13 +784,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun snapTime(rawSec: Float, excludeId: String?, proj: StudioProject): Float {
-        val clamped = rawSec.coerceAtLeast(0f)
-        if (!_magnetSnapEnabled.value) return clamped
-        val tol = (proj.durationSec * 0.018f).coerceIn(0.25f, 1.4f)
-        var best = clamped
+        var candidate = rawSec.coerceAtLeast(0f)
+        if (_gridSnapEnabled.value) {
+            candidate = (kotlin.math.round(candidate * 2f) / 2f).coerceAtLeast(0f)
+        }
+        if (!_magnetSnapEnabled.value) return candidate
+        val tol = (proj.durationSec * 0.018f).coerceIn(0.22f, 1.2f)
+        var best = candidate
         var bestDist = tol
         for (edge in collectSnapEdges(proj, excludeId)) {
-            val d = abs(clamped - edge)
+            val d = abs(candidate - edge)
             if (d < bestDist) {
                 bestDist = d
                 best = edge
@@ -701,18 +803,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Slides ANY clip (Scene, Character, Sprite, Shape, Prop, Text, Audio) horizontally on the timeline
-     * preserving duration, with magnetic edge snapping on both left & right clip edges!
+     * Slides ANY clip (Video, Scene, Character, Sprite, Shape, Prop, Text, Audio) horizontally on the timeline
+     * preserving duration, with grid & magnetic edge snapping on both left & right clip edges!
      */
     fun moveClipTiming(id: String, rawNewStartSec: Float) {
         if (isLayerLocked(id)) return
         val proj = _project.value
 
         fun snapSpanStart(startProposal: Float, clipDur: Float): Float {
-            val sClean = startProposal.coerceAtLeast(0f)
+            var sClean = startProposal.coerceAtLeast(0f)
+            if (_gridSnapEnabled.value) {
+                sClean = (kotlin.math.round(sClean * 2f) / 2f).coerceAtLeast(0f)
+            }
             if (!_magnetSnapEnabled.value) return sClean
             val edges = collectSnapEdges(proj, id)
-            val tol = (proj.durationSec * 0.018f).coerceIn(0.25f, 1.4f)
+            val tol = (proj.durationSec * 0.018f).coerceIn(0.22f, 1.2f)
             var bestStart = sClean
             var bestDist = tol
             for (e in edges) {
@@ -733,6 +838,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateProject(recordUndo = false) { p ->
             var expandedDur = p.durationSec
             val updated = p.copy(
+                videos = p.videos.map { vid ->
+                    if (vid.id != id) vid
+                    else {
+                        val d = (vid.endTimeSec - vid.startTimeSec).coerceAtLeast(0.4f)
+                        val ns = snapSpanStart(rawNewStartSec, d)
+                        val delta = ns - vid.startTimeSec
+                        expandedDur = maxOf(expandedDur, ns + d)
+                        vid.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ns + d,
+                            activityKeyframes = vid.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }
+                },
                 sceneKeyframes = p.sceneKeyframes.map { sc ->
                     if (sc.id != id) sc
                     else {
@@ -816,6 +935,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
             val finalProj = updated.copy(durationSec = expandedDur)
+            updateDragHudForClip(id, finalProj)
             viewModelScope.launch { rebuildAudioEnvelope(finalProj) }
             finalProj
         }
@@ -827,6 +947,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val snapped = snapTime(rawNewStartSec, id, proj)
         updateProject(recordUndo = false) { p ->
             val updated = p.copy(
+                videos = p.videos.map {
+                    if (it.id == id) it.copy(startTimeSec = snapped.coerceIn(0f, (it.endTimeSec - 0.4f).coerceAtLeast(0f))) else it
+                },
                 sceneKeyframes = p.sceneKeyframes.map { sc ->
                     if (sc.id != id) sc
                     else {
@@ -859,6 +982,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             )
+            updateDragHudForClip(id, updated)
             viewModelScope.launch { rebuildAudioEnvelope(updated) }
             updated
         }
@@ -874,6 +998,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateProject(recordUndo = false) { p ->
             var expandedDur = p.durationSec
             val updated = p.copy(
+                videos = p.videos.map {
+                    if (it.id != id) it
+                    else {
+                        val ne = snapped.coerceAtLeast(it.startTimeSec + 0.4f)
+                        expandedDur = maxOf(expandedDur, ne)
+                        it.copy(endTimeSec = ne)
+                    }
+                },
                 sceneKeyframes = p.sceneKeyframes.map { sc ->
                     if (sc.id != id) sc
                     else {
@@ -932,6 +1064,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
             val finalProj = updated.copy(durationSec = expandedDur)
+            updateDragHudForClip(id, finalProj)
             viewModelScope.launch { rebuildAudioEnvelope(finalProj) }
             finalProj
         }
@@ -949,6 +1082,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val t = _playheadSec.value
         val proj = _project.value
+
+        proj.videos.firstOrNull { it.id == id }?.let { vid ->
+            if (t <= vid.startTimeSec + 0.35f || t >= vid.endTimeSec - 0.35f) {
+                showToast("Move playhead inside video clip to split")
+                return
+            }
+            val rightId = "vid_${UUID.randomUUID().toString().take(8)}"
+            val offsetInClip = ((t - vid.startTimeSec) * vid.speed).coerceAtLeast(0f)
+            val leftPart = vid.copy(endTimeSec = t, activityKeyframes = vid.activityKeyframes.filter { it.timeSec <= t })
+            val rightPart = vid.copy(
+                id = rightId,
+                name = "${vid.name} (2)",
+                startTimeSec = t,
+                trimStartSec = (vid.trimStartSec + offsetInClip).coerceAtMost(vid.trimEndSec - 0.2f),
+                activityKeyframes = vid.activityKeyframes.filter { it.timeSec >= t }
+            )
+            updateProject { p ->
+                p.copy(videos = p.videos.map { if (it.id == id) leftPart else it } + rightPart)
+            }
+            selectLayer(rightId)
+            showToast("Split video @ ${String.format("%.1fs", t)}")
+            return
+        }
 
         proj.sceneKeyframes.firstOrNull { it.id == id }?.let { sc ->
             if (t <= sc.timestampSec + 0.35f || t >= sc.timestampSec + sc.durationSec - 0.35f) {
@@ -1094,6 +1250,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val extendFullSpan = newDur > oldDur
             proj.copy(
                 durationSec = newDur,
+                videos = proj.videos.map {
+                    if (extendFullSpan && abs(it.endTimeSec - oldDur) < 0.25f) it.copy(endTimeSec = newDur)
+                    else it.copy(endTimeSec = it.endTimeSec.coerceAtMost(newDur))
+                },
                 spriteCharacters = proj.spriteCharacters.map {
                     if (extendFullSpan && abs(it.endTimeSec - oldDur) < 0.25f) it.copy(endTimeSec = newDur)
                     else it.copy(endTimeSec = it.endTimeSec.coerceAtMost(newDur))
@@ -1375,6 +1535,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 updateSelectedProp { it.copy(flippedHorizontal = !eval.flipped) }
             }
+            proj.videos.any { it.id == id } -> {
+                val vid = proj.videos.first { it.id == id }
+                val eval = ChromaToonsSpriteRig.evaluateActivity(
+                    vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                    vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                    vid.activityKeyframes, t, vid.rotationDeg
+                )
+                updateSelectedVideo { it.copy(flippedHorizontal = !eval.flipped) }
+            }
         }
     }
 
@@ -1387,6 +1556,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         data class Candidate(val id: String, val z: Int)
         val candidates = mutableListOf<Candidate>()
 
+        proj.videos.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { vid ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                vid.activityKeyframes, time, vid.rotationDeg
+            )
+            if (abs(normX - eval.x) < 0.25f * eval.scale && abs(normY - eval.y) < 0.25f * eval.scale) {
+                candidates.add(Candidate(vid.id, vid.zOrder))
+            }
+        }
         proj.spriteCharacters.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { sp ->
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
@@ -1425,6 +1604,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             if (abs(normX - eval.x) < 0.13f * eval.scale && abs(normY - eval.y) < 0.13f * eval.scale) {
                 candidates.add(Candidate(sh.id, sh.zOrder))
+            }
+        }
+        proj.textOverlays.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { tx ->
+            val txX = tx.posX ?: 0.5f
+            val txY = tx.posY ?: when (tx.trackType) {
+                TextTrackType.HEADLINE_BANNER -> 0.12f
+                TextTrackType.CENTER_CAPTION -> 0.50f
+                TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
+                TextTrackType.BOTTOM_WATERMARK -> 0.92f
+            }
+            if (abs(normX - txX) < 0.42f && abs(normY - txY) < 0.08f) {
+                candidates.add(Candidate(tx.id, 9999))
             }
         }
 
@@ -1604,6 +1795,66 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 })
             }
+            return
+        }
+
+        proj.videos.firstOrNull { it.id == id }?.let { vid ->
+            if (rec || vid.activityKeyframes.isNotEmpty()) {
+                val eval = ChromaToonsSpriteRig.evaluateActivity(
+                    vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                    vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                    vid.activityKeyframes, t, vid.rotationDeg
+                )
+                val nx = (eval.x + dxNorm).coerceIn(0.05f, 0.95f)
+                val ny = (eval.y + dyNorm).coerceIn(0.05f, 0.95f)
+                upsertVideoKeyframe(
+                    id,
+                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped)
+                )
+                return
+            }
+            updateProject(recordUndo = false) { p ->
+                p.copy(videos = p.videos.map { item ->
+                    if (item.id != id) item
+                    else {
+                        val moveBoth = abs(item.startX - item.endX) < 0.005f && abs(item.startY - item.endY) < 0.005f
+                        when {
+                            moveBoth -> {
+                                val nx = (item.startX + dxNorm).coerceIn(0.05f, 0.95f)
+                                val ny = (item.startY + dyNorm).coerceIn(0.05f, 0.95f)
+                                item.copy(startX = nx, startY = ny, endX = nx, endY = ny)
+                            }
+                            _keyframeEditTarget.value == KeyframeEditTarget.START_POS -> item.copy(
+                                startX = (item.startX + dxNorm).coerceIn(0.05f, 0.95f),
+                                startY = (item.startY + dyNorm).coerceIn(0.05f, 0.95f)
+                            )
+                            else -> item.copy(
+                                endX = (item.endX + dxNorm).coerceIn(0.05f, 0.95f),
+                                endY = (item.endY + dyNorm).coerceIn(0.05f, 0.95f)
+                            )
+                        }
+                    }
+                })
+            }
+            return
+        }
+
+        proj.textOverlays.firstOrNull { it.id == id }?.let { tx ->
+            val curX = tx.posX ?: 0.5f
+            val curY = tx.posY ?: when (tx.trackType) {
+                TextTrackType.HEADLINE_BANNER -> 0.12f
+                TextTrackType.CENTER_CAPTION -> 0.50f
+                TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
+                TextTrackType.BOTTOM_WATERMARK -> 0.92f
+            }
+            updateProject(recordUndo = false) { p ->
+                p.copy(textOverlays = p.textOverlays.map {
+                    if (it.id == id) it.copy(
+                        posX = (curX + dxNorm).coerceIn(0.08f, 0.92f),
+                        posY = (curY + dyNorm).coerceIn(0.06f, 0.94f)
+                    ) else it
+                })
+            }
         }
     }
 
@@ -1629,6 +1880,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val id = _selectedLayerId.value ?: return
         val proj = _project.value
         val maxZ = currentMaxZ(proj) + 1
+        proj.videos.firstOrNull { it.id == id }?.let { vid ->
+            val newId = "vid_${UUID.randomUUID().toString().take(8)}"
+            val dur = (vid.endTimeSec - vid.startTimeSec).coerceAtLeast(1f)
+            val copy = vid.copy(
+                id = newId,
+                name = "${vid.name} Copy",
+                isLocked = false,
+                startTimeSec = vid.endTimeSec,
+                endTimeSec = vid.endTimeSec + dur,
+                zOrder = maxZ
+            )
+            updateProject { p ->
+                p.copy(videos = p.videos + copy, durationSec = maxOf(p.durationSec, copy.endTimeSec))
+            }
+            selectLayer(newId)
+            return
+        }
         proj.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
             val newId = "sprite_${UUID.randomUUID().toString().take(8)}"
             val copy = sp.copy(id = newId, name = "${sp.name} Copy", isLocked = false, startX = (sp.startX + 0.08f).coerceAtMost(0.9f), endX = (sp.endX + 0.08f).coerceAtMost(0.9f), zOrder = maxZ)
@@ -1667,6 +1935,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             selectLayer(newId)
+            return
+        }
+        proj.audioTracks.firstOrNull { it.id == id }?.let { au ->
+            duplicateAudioTrack(au.id)
         }
     }
 
@@ -1685,6 +1957,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun setLayerZOrder(id: String, z: Int) {
         updateProject { p ->
             p.copy(
+                videos = p.videos.map { if (it.id == id) it.copy(zOrder = z) else it },
                 spriteCharacters = p.spriteCharacters.map { if (it.id == id) it.copy(zOrder = z) else it },
                 characters = p.characters.map { if (it.id == id) it.copy(zOrder = z) else it },
                 shapes = p.shapes.map { if (it.id == id) it.copy(zOrder = z) else it },
@@ -1701,6 +1974,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         updateProject { p ->
             val next = p.copy(
+                videos = p.videos.filterNot { it.id == id },
                 spriteCharacters = p.spriteCharacters.filterNot { it.id == id },
                 characters = p.characters.filterNot { it.id == id },
                 shapes = p.shapes.filterNot { it.id == id },
@@ -1717,6 +1991,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun currentMaxZ(p: StudioProject): Int {
         return listOfNotNull(
+            p.videos.maxOfOrNull { it.zOrder },
             p.spriteCharacters.maxOfOrNull { it.zOrder },
             p.characters.maxOfOrNull { it.zOrder },
             p.shapes.maxOfOrNull { it.zOrder },
@@ -1726,6 +2001,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun currentMinZ(p: StudioProject): Int {
         return listOfNotNull(
+            p.videos.minOfOrNull { it.zOrder },
             p.spriteCharacters.minOfOrNull { it.zOrder },
             p.characters.minOfOrNull { it.zOrder },
             p.shapes.minOfOrNull { it.zOrder },
@@ -1908,6 +2184,126 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
         updateProject { it.copy(props = it.props + prop) }
         selectLayer(newId)
+    }
+
+    fun replacePropImage(id: String, uri: Uri) {
+        if (isLayerLocked(id)) {
+            showToast("Layer is locked — unlock first")
+            return
+        }
+        viewModelScope.launch {
+            mediaRepo.copyLocalUriToFiles(uri, "prop_img", "png")
+                .onSuccess { localPath ->
+                    updateProject { p ->
+                        p.copy(props = p.props.map { pr ->
+                            if (pr.id == id) pr.copy(
+                                sourceType = PropSourceType.LOCAL_IMAGE_FILE,
+                                glyphOrPath = localPath,
+                                name = "Photo Overlay"
+                            ) else pr
+                        })
+                    }
+                    showToast("Image replaced!")
+                }
+                .onFailure { showToast("Replace failed: ${it.message}") }
+        }
+    }
+
+    fun replaceSceneWithImage(sceneId: String, uri: Uri) {
+        if (isLayerLocked(sceneId)) {
+            showToast("Background clip is locked — unlock first")
+            return
+        }
+        viewModelScope.launch {
+            mediaRepo.copyLocalUriToFiles(uri, "scene_bg", "png")
+                .onSuccess { localPath ->
+                    updateProject { p ->
+                        p.copy(sceneKeyframes = p.sceneKeyframes.map { sc ->
+                            if (sc.id == sceneId) sc.copy(
+                                backgroundMode = BackgroundMode.IMAGE_FILE,
+                                imagePath = localPath,
+                                label = "Photo BG"
+                            ) else sc
+                        })
+                    }
+                    showToast("Background replaced!")
+                }
+                .onFailure { showToast("Replace BG failed: ${it.message}") }
+        }
+    }
+
+    // ==================== VIDEO CLIP IMPORT & EDITING ====================
+
+    fun importVideoFile(uri: Uri) {
+        viewModelScope.launch {
+            mediaRepo.copyLocalUriToFiles(uri, "video_clip", "mp4")
+                .onSuccess { localPath ->
+                    val dur = VideoFrameExtractor.probeDurationSec(localPath)
+                    val proj = _project.value
+                    val startAt = _playheadSec.value.coerceAtLeast(0f)
+                    val endAt = startAt + dur
+                    val maxZ = currentMaxZ(proj) + 1
+                    val newId = "vid_${UUID.randomUUID().toString().take(8)}"
+                    val video = VideoLayer(
+                        id = newId,
+                        name = "Video ${proj.videos.size + 1}",
+                        filePath = localPath,
+                        sourceDurationSec = dur,
+                        startTimeSec = startAt,
+                        endTimeSec = endAt,
+                        trimStartSec = 0f,
+                        trimEndSec = dur,
+                        zOrder = maxZ
+                    )
+                    updateProject { p ->
+                        p.copy(
+                            videos = p.videos + video,
+                            durationSec = maxOf(p.durationSec, endAt)
+                        )
+                    }
+                    selectLayer(newId)
+                    showToast("Video clip added (${String.format("%.1fs", dur)})!")
+                }
+                .onFailure {
+                    showToast("Video import failed: ${it.message}")
+                }
+        }
+    }
+
+    fun updateSelectedVideo(transform: (VideoLayer) -> VideoLayer) {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) {
+            showToast("Video clip is locked — unlock to edit")
+            return
+        }
+        val rec = _isRecordingActivity.value
+        val t = _playheadSec.value
+        updateProject(recordUndo = !rec) { proj ->
+            proj.copy(videos = proj.videos.map { vid ->
+                if (vid.id != id) vid
+                else {
+                    val updated = transform(vid)
+                    if (rec || updated.activityKeyframes.isNotEmpty()) {
+                        val eval = ChromaToonsSpriteRig.evaluateActivity(
+                            updated.startTimeSec, updated.endTimeSec, updated.startX, updated.startY,
+                            updated.endX, updated.endY, updated.scale, updated.flippedHorizontal,
+                            CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, updated.smoothMotion,
+                            updated.activityKeyframes, t, updated.rotationDeg
+                        )
+                        val kf = ActivityKeyframe(
+                            timeSec = t,
+                            x = eval.x,
+                            y = eval.y,
+                            scale = if (updated.scale != vid.scale) updated.scale else eval.scale,
+                            rotationDeg = if (updated.rotationDeg != vid.rotationDeg) updated.rotationDeg else eval.rotationDeg,
+                            flippedHorizontal = if (updated.flippedHorizontal != vid.flippedHorizontal) updated.flippedHorizontal else eval.flipped
+                        )
+                        val filtered = updated.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
+                        updated.copy(activityKeyframes = (filtered + kf).sortedBy { it.timeSec })
+                    } else updated
+                }
+            })
+        }
     }
 
     // ==================== TEXT OVERLAYS & HINDI/ENGLISH AUTO-CAPTION ====================
@@ -2439,9 +2835,89 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch { rebuildAudioEnvelope(next) }
             next
         }
-        val voiceVol = _project.value.audioTracks.firstOrNull { !it.isBgm }?.volume ?: 1f
-        val bgmVol = _project.value.audioTracks.firstOrNull { it.isBgm }?.volume ?: 0.35f
+        val voiceVol = _project.value.audioTracks.firstOrNull { !it.isBgm && !it.isMuted }?.volume ?: 0f
+        val bgmVol = _project.value.audioTracks.firstOrNull { it.isBgm && !it.isMuted }?.volume ?: 0f
         audioEngine.updatePlaybackVolumes(voiceVol, bgmVol)
+    }
+
+    fun updateAudioTrack(id: String, transform: (AudioTrackItem) -> AudioTrackItem) {
+        if (isLayerLocked(id)) {
+            showToast("Audio track is locked — unlock first")
+            return
+        }
+        updateProject { proj ->
+            var maxEnd = proj.durationSec
+            val updated = proj.copy(audioTracks = proj.audioTracks.map {
+                if (it.id == id) {
+                    val item = transform(it)
+                    maxEnd = maxOf(maxEnd, item.startTimeSec + item.durationSec)
+                    item
+                } else it
+            })
+            val finalProj = updated.copy(durationSec = maxEnd)
+            viewModelScope.launch { rebuildAudioEnvelope(finalProj) }
+            finalProj
+        }
+        val voiceVol = _project.value.audioTracks.firstOrNull { !it.isBgm && !it.isMuted }?.volume ?: 0f
+        val bgmVol = _project.value.audioTracks.firstOrNull { it.isBgm && !it.isMuted }?.volume ?: 0f
+        audioEngine.updatePlaybackVolumes(voiceVol, bgmVol)
+    }
+
+    fun toggleAudioMute(id: String) {
+        updateAudioTrack(id) { it.copy(isMuted = !it.isMuted) }
+    }
+
+    fun duplicateAudioTrack(id: String) {
+        val src = _project.value.audioTracks.firstOrNull { it.id == id } ?: return
+        val newId = "aud_${UUID.randomUUID().toString().take(8)}"
+        val copy = src.copy(
+            id = newId,
+            title = "${src.title} Copy",
+            isLocked = false,
+            startTimeSec = src.startTimeSec + src.durationSec
+        )
+        updateProject { proj ->
+            val next = proj.copy(
+                audioTracks = proj.audioTracks + copy,
+                durationSec = maxOf(proj.durationSec, copy.startTimeSec + copy.durationSec)
+            )
+            viewModelScope.launch { rebuildAudioEnvelope(next) }
+            next
+        }
+        selectLayer(newId)
+    }
+
+    fun syncAudioWithCharacter(audioId: String, characterId: String) {
+        val proj = _project.value
+        val track = proj.audioTracks.firstOrNull { it.id == audioId } ?: return
+        val endSec = track.startTimeSec + track.durationSec
+        updateProject { p ->
+            val updated = p.copy(
+                audioTracks = p.audioTracks.map {
+                    if (it.id == audioId) it.copy(syncedCharacterId = characterId, isBgm = false) else it
+                },
+                spriteCharacters = p.spriteCharacters.map {
+                    if (it.id == characterId) it.copy(
+                        startTimeSec = minOf(it.startTimeSec, track.startTimeSec),
+                        endTimeSec = maxOf(it.endTimeSec, endSec),
+                        isSpeaking = true,
+                        pose = CharacterPose.TALK
+                    ) else it
+                },
+                characters = p.characters.map {
+                    if (it.id == characterId) it.copy(
+                        startTimeSec = minOf(it.startTimeSec, track.startTimeSec),
+                        endTimeSec = maxOf(it.endTimeSec, endSec),
+                        isSpeaking = true,
+                        pose = CharacterPose.TALK
+                    ) else it
+                },
+                durationSec = maxOf(p.durationSec, endSec)
+            )
+            viewModelScope.launch { rebuildAudioEnvelope(updated) }
+            updated
+        }
+        showToast("Lip-sync linked with character!")
     }
 
     fun removeAudioTrack(id: String) {

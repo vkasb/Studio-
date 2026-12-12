@@ -370,22 +370,27 @@ object ChromaToonsSpriteRig {
             baseSpeaking = layer.isSpeaking,
             smoothMotion = layer.smoothMotion,
             keyframes = layer.activityKeyframes,
-            timeSec = timeSec
+            timeSec = timeSec,
+            baseRotationDeg = layer.rotationDeg
         )
 
-        val posX = eval.x * stageWidth
-        val posY = eval.y * stageHeight
-        val baseScale = (minOf(stageWidth, stageHeight) / 460f) * eval.scale * layer.rigProportionScale
+        val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
+        val effTime = animTimeSec * layer.speed.coerceIn(0.25f, 3.0f)
 
-        bitmapPaint.alpha = (layer.opacity * 255).toInt().coerceIn(0, 255)
+        val posX = (eval.x + animState.offsetXNorm) * stageWidth
+        val posY = (eval.y + animState.offsetYNorm) * stageHeight
+        val baseScale = (minOf(stageWidth, stageHeight) / 460f) * eval.scale * animState.scaleMul * layer.rigProportionScale
+
+        val combinedAlpha = (layer.opacity * animState.alphaMul * 255).toInt().coerceIn(0, 255)
+        bitmapPaint.alpha = combinedAlpha
 
         val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK
         val speakEnergy = if (talkActive) {
             if (audioAmplitude > 0.02f) audioAmplitude.coerceIn(0f, 1f)
             else if (eval.pose == CharacterPose.TALK) {
-                (0.28f + 0.65f * abs(sin(animTimeSec * 12f))).coerceIn(0f, 1f)
+                (0.28f + 0.65f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
             } else if (eval.isSpeaking) {
-                (0.18f + 0.45f * abs(sin(animTimeSec * 10f))).coerceIn(0f, 1f)
+                (0.18f + 0.45f * abs(sin(effTime * 10f))).coerceIn(0f, 1f)
             } else 0f
         } else 0f
 
@@ -395,21 +400,21 @@ object ChromaToonsSpriteRig {
             CharacterPose.DANCE -> 7.5f
             else -> if (eval.isMoving) 6.5f else 0f
         }
-        val legPhase = if (strideSpeed > 0f) animTimeSec * strideSpeed else 0f
+        val legPhase = if (strideSpeed > 0f) effTime * strideSpeed else 0f
 
         val bounceY = when (eval.pose) {
-            CharacterPose.DANCE -> abs(sin(animTimeSec * 7.5f)) * -9f
+            CharacterPose.DANCE -> abs(sin(effTime * 7.5f)) * -9f
             CharacterPose.FALL -> 34f
             CharacterPose.SLEEP -> 58f
             CharacterPose.SEATED_PADMASANA -> 22f
             CharacterPose.WALK -> abs(sin(legPhase)) * -4.5f
             CharacterPose.RUN -> abs(sin(legPhase)) * -9.0f
-            CharacterPose.STANDING -> sin(animTimeSec * 2.0f) * 1.0f
-            else -> if (strideSpeed > 0f) abs(sin(legPhase)) * -5f else sin(animTimeSec * 2.0f) * 1.2f
+            CharacterPose.STANDING -> sin(effTime * 2.0f) * 1.0f
+            else -> if (strideSpeed > 0f) abs(sin(legPhase)) * -5f else sin(effTime * 2.0f) * 1.2f
         }
 
         // Character PNG faces LEFT (-X) by default; leaning forward = negative (counter-clockwise) angle!
-        val torsoTilt = when (eval.pose) {
+        val torsoTilt = eval.rotationDeg + when (eval.pose) {
             CharacterPose.RUN -> -11f
             CharacterPose.WALK -> -3f
             CharacterPose.ANGRY_POSE -> 5f
@@ -417,7 +422,7 @@ object ChromaToonsSpriteRig {
             CharacterPose.KICK -> 12f
             CharacterPose.FALL -> 66f
             CharacterPose.SLEEP -> 88f
-            CharacterPose.DANCE -> sin(animTimeSec * 3.8f) * 7f
+            CharacterPose.DANCE -> sin(effTime * 3.8f) * 7f
             else -> 0f
         }
 
@@ -432,13 +437,14 @@ object ChromaToonsSpriteRig {
             layer = layer,
             pose = eval.pose,
             handPose = eval.handPose,
-            animTimeSec = animTimeSec,
+            animTimeSec = effTime,
             legPhase = legPhase,
             speakEnergy = speakEnergy,
             isMoving = eval.isMoving
         )
 
         canvas.restore()
+        bitmapPaint.alpha = 255
 
         if (isSelected) {
             drawSelectionBox(canvas, posX, posY, baseScale, stageWidth, stageHeight)

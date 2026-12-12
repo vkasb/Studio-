@@ -216,6 +216,24 @@ data class CharacterTemplate(
     val hasTilak: Boolean = false
 )
 
+enum class LayerAnimationType(val label: String) {
+    NONE("None"),
+    FADE("Fade In"),
+    POP("Pop Zoom"),
+    SLIDE_LEFT("Slide L"),
+    SLIDE_RIGHT("Slide R"),
+    BOUNCE("Bounce"),
+    FLOAT("Float")
+}
+
+enum class TextFontFamily(val label: String) {
+    DEFAULT("Sans Bold"),
+    SERIF("Serif"),
+    MONOSPACE("Mono"),
+    CASUAL("Display"),
+    CURSIVE_BOLD("Classic")
+}
+
 @JsonClass(generateAdapter = true)
 data class ActivityKeyframe(
     val timeSec: Float,
@@ -242,6 +260,9 @@ data class CharacterLayer(
     val endX: Float = 0.5f,
     val endY: Float = 0.62f,
     val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val speed: Float = 1.0f,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
     val zOrder: Int = 1,
     val pose: CharacterPose = CharacterPose.STANDING,
@@ -266,6 +287,9 @@ data class SpriteCharacterLayer(
     val endX: Float = 0.5f,
     val endY: Float = 0.62f,
     val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val speed: Float = 1.0f,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
     val zOrder: Int = 3,
     val pose: CharacterPose = CharacterPose.STANDING,
@@ -308,6 +332,7 @@ data class ShapeLayer(
     val endY: Float = 0.5f,
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
     val smoothMotion: Boolean = true,
     val fillColorHex: Long = 0xFF3E63B8,
@@ -340,12 +365,50 @@ data class PropLayer(
     val endY: Float = 0.45f,
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
     val smoothMotion: Boolean = true,
     val zOrder: Int = 2,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
+    val activityKeyframes: List<ActivityKeyframe> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class VideoLayer(
+    val id: String,
+    val name: String,
+    val filePath: String,
+    val sourceDurationSec: Float = 10f,
+    val startTimeSec: Float = 0f,
+    val endTimeSec: Float = 10f,
+    val trimStartSec: Float = 0f,
+    val trimEndSec: Float = 10f,
+    val startX: Float = 0.5f,
+    val startY: Float = 0.5f,
+    val endX: Float = 0.5f,
+    val endY: Float = 0.5f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f,
+    val volume: Float = 1.0f,
+    val speed: Float = 1.0f,
+    val isMuted: Boolean = false,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
+    val flippedHorizontal: Boolean = false,
+    val smoothMotion: Boolean = true,
+    val zOrder: Int = 1,
+    val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -380,6 +443,14 @@ data class TextOverlayItem(
     val textColorHex: Long = 0xFFFFFFFF,
     val bgColorHex: Long = 0xCC11131A,
     val fontSizeSp: Float = 20f,
+    val fontFamily: TextFontFamily = TextFontFamily.DEFAULT,
+    val posX: Float? = null,
+    val posY: Float? = null,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f,
+    val hasBackground: Boolean = true,
+    val animation: LayerAnimationType = LayerAnimationType.NONE,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val isAutoCaption: Boolean = false
@@ -405,6 +476,12 @@ data class AudioTrackItem(
     val voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
     val startTimeSec: Float = 0f,
     val durationSec: Float = 10f,
+    val trimStartSec: Float = 0f,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f,
+    val speed: Float = 1.0f,
+    val isMuted: Boolean = false,
+    val syncedCharacterId: String? = null,
     val volume: Float = 1.0f,
     val isBgm: Boolean = false,
     val isVisible: Boolean = true,
@@ -493,6 +570,7 @@ data class StudioProject(
     val characters: List<CharacterLayer> = emptyList(),
     val shapes: List<ShapeLayer> = emptyList(),
     val props: List<PropLayer> = emptyList(),
+    val videos: List<VideoLayer> = emptyList(),
     val sceneKeyframes: List<SceneKeyframe> = listOf(SceneKeyframe(id = "scene_0", timestampSec = 0f, durationSec = 15f)),
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val audioTracks: List<AudioTrackItem> = emptyList(),

@@ -77,6 +77,7 @@ import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
 import com.example.model.TextTrackType
+import com.example.model.VideoLayer
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
@@ -91,10 +92,12 @@ fun LayerMotionInspectorDialog(
     projectDurationSec: Float,
     spriteCharacter: SpriteCharacterLayer?,
     character: CharacterLayer?,
+    video: VideoLayer?,
     shape: ShapeLayer?,
     prop: PropLayer?,
     onUpdateSpriteCharacter: ((SpriteCharacterLayer) -> SpriteCharacterLayer) -> Unit,
     onUpdateCharacter: ((CharacterLayer) -> CharacterLayer) -> Unit,
+    onUpdateVideo: ((VideoLayer) -> VideoLayer) -> Unit,
     onUpdateShape: ((ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateProp: ((PropLayer) -> PropLayer) -> Unit,
     onDismiss: () -> Unit
@@ -103,7 +106,7 @@ fun LayerMotionInspectorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = spriteCharacter?.name ?: character?.name ?: shape?.name ?: prop?.name ?: "Layer Inspector",
+                text = spriteCharacter?.name ?: character?.name ?: video?.name ?: shape?.name ?: prop?.name ?: "Layer Inspector",
                 style = MaterialTheme.typography.headlineSmall
             )
         },
@@ -342,6 +345,48 @@ fun LayerMotionInspectorDialog(
                     }
                     OutlinedButton(onClick = { onUpdateProp { it.copy(flippedHorizontal = !it.flippedHorizontal) } }) {
                         Text(if (prop.flippedHorizontal) "Flipped L/R (Reset)" else "Flip Horizontal")
+                    }
+                } else if (video != null) {
+                    Text(
+                        "Visible Timing: ${String.format("%.1fs", video.startTimeSec)} -> ${String.format("%.1fs", video.endTimeSec)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyanSecondary
+                    )
+                    Slider(
+                        value = video.startTimeSec,
+                        onValueChange = { s -> onUpdateVideo { it.copy(startTimeSec = s.coerceAtMost(it.endTimeSec - 0.5f).coerceAtLeast(0f)) } },
+                        valueRange = 0f..(projectDurationSec - 0.5f).coerceAtLeast(0.5f)
+                    )
+                    Slider(
+                        value = video.endTimeSec,
+                        onValueChange = { e -> onUpdateVideo { it.copy(endTimeSec = e.coerceAtLeast(it.startTimeSec + 0.5f)) } },
+                        valueRange = 0.5f..projectDurationSec.coerceAtLeast(1f)
+                    )
+                    Text("Scale: ${String.format("%.2fx", video.scale)}")
+                    Slider(
+                        value = video.scale,
+                        onValueChange = { sc -> onUpdateVideo { it.copy(scale = sc) } },
+                        valueRange = 0.3f..3.0f
+                    )
+                    Text("Speed: ${String.format("%.2fx", video.speed)}")
+                    Slider(
+                        value = video.speed,
+                        onValueChange = { sp -> onUpdateVideo { it.copy(speed = sp) } },
+                        valueRange = 0.25f..3.0f
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Smooth Motion Easing")
+                        Switch(
+                            checked = video.smoothMotion,
+                            onCheckedChange = { sm -> onUpdateVideo { it.copy(smoothMotion = sm) } }
+                        )
+                    }
+                    OutlinedButton(onClick = { onUpdateVideo { it.copy(flippedHorizontal = !it.flippedHorizontal) } }) {
+                        Text(if (video.flippedHorizontal) "Flipped L/R (Reset)" else "Flip Horizontal")
                     }
                 }
             }

@@ -5,14 +5,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import com.example.model.CharacterLayer
+import com.example.model.CharacterPose
+import com.example.model.ChromaHandPose
 import com.example.model.PropLayer
 import com.example.model.SceneKeyframe
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
 import com.example.model.VectorShapeKind
+import com.example.model.VideoLayer
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -33,6 +37,9 @@ object StudioStageRenderer {
         data class Prop(val layer: PropLayer) : RenderableLayer {
             override val zOrder: Int get() = layer.zOrder
         }
+        data class Video(val layer: VideoLayer) : RenderableLayer {
+            override val zOrder: Int get() = layer.zOrder
+        }
     }
 
     private val shapeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -41,6 +48,7 @@ object StudioStageRenderer {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val selStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.WHITE
@@ -62,7 +70,8 @@ object StudioStageRenderer {
         selectedCharacterId: String? = null,
         selectedPropId: String? = null,
         showSelectionOverlay: Boolean = false,
-        animTimeSec: Float = timeSec
+        animTimeSec: Float = timeSec,
+        exactForExport: Boolean = false
     ) {
         val activeSelId = selectedLayerId ?: selectedCharacterId ?: selectedPropId
 
@@ -93,8 +102,9 @@ object StudioStageRenderer {
             timeSec = animTimeSec
         )
 
-        // 2. Z-Sorted Shapes, Vector Characters, Chroma Toons Sprite Characters & Props
+        // 2. Z-Sorted Videos, Shapes, Vector Characters, Chroma Toons Sprite Characters & Props
         val combined = buildList {
+            project.videos.forEach { add(RenderableLayer.Video(it)) }
             project.shapes.forEach { add(RenderableLayer.Shape(it)) }
             project.characters.forEach { add(RenderableLayer.Char(it)) }
             project.spriteCharacters.forEach { add(RenderableLayer.SpriteChar(it)) }
@@ -103,6 +113,18 @@ object StudioStageRenderer {
 
         for (item in combined) {
             when (item) {
+                is RenderableLayer.Video -> {
+                    renderVideoLayer(
+                        canvas = canvas,
+                        video = item.layer,
+                        stageWidth = width,
+                        stageHeight = height,
+                        timeSec = timeSec,
+                        animTimeSec = animTimeSec,
+                        isSelected = showSelectionOverlay && item.layer.id == activeSelId,
+                        exactForExport = exactForExport
+                    )
+                }
                 is RenderableLayer.Shape -> {
                     renderShapeLayer(
                         canvas = canvas,
@@ -110,6 +132,7 @@ object StudioStageRenderer {
                         stageWidth = width,
                         stageHeight = height,
                         timeSec = timeSec,
+                        animTimeSec = animTimeSec,
                         isSelected = showSelectionOverlay && item.layer.id == activeSelId
                     )
                 }
@@ -146,7 +169,8 @@ object StudioStageRenderer {
                             stageWidth = width,
                             stageHeight = height,
                             timeSec = timeSec,
-                            isSelected = showSelectionOverlay && item.layer.id == activeSelId
+                            isSelected = showSelectionOverlay && item.layer.id == activeSelId,
+                            animTimeSec = animTimeSec
                         )
                     }
                 }
@@ -163,9 +187,98 @@ object StudioStageRenderer {
                     overlay = overlay,
                     stageWidth = width,
                     stageHeight = height,
-                    timeSec = timeSec
+                    timeSec = timeSec,
+                    isSelected = showSelectionOverlay && overlay.id == activeSelId,
+                    animTimeSec = animTimeSec
                 )
             }
+        }
+    }
+
+    private fun renderVideoLayer(
+        canvas: Canvas,
+        video: VideoLayer,
+        stageWidth: Float,
+        stageHeight: Float,
+        timeSec: Float,
+        animTimeSec: Float,
+        isSelected: Boolean,
+        exactForExport: Boolean
+    ) {
+        if (!video.isVisible || timeSec < video.startTimeSec || timeSec > video.endTimeSec) return
+        val eval = ChromaToonsSpriteRig.evaluateActivity(
+            startTimeSec = video.startTimeSec,
+            endTimeSec = video.endTimeSec,
+            startX = video.startX,
+            startY = video.startY,
+            endX = video.endX,
+            endY = video.endY,
+            baseScale = video.scale,
+            baseFlipped = video.flippedHorizontal,
+            basePose = CharacterPose.STANDING,
+            baseHandPose = ChromaHandPose.NEUTRAL,
+            baseSpeaking = false,
+            smoothMotion = video.smoothMotion,
+            keyframes = video.activityKeyframes,
+            timeSec = timeSec,
+            baseRotationDeg = video.rotationDeg
+        )
+
+        val clipElapsed = (timeSec - video.startTimeSec).coerceAtLeast(0f)
+        val trimRange = (video.trimEndSec - video.trimStartSec).coerceAtLeast(0.5f)
+        val rawSourceTime = video.trimStartSec + ((clipElapsed * video.speed) % trimRange)
+        val bmp = VideoFrameExtractor.getFrameBitmap(
+            filePath = video.filePath,
+            sourceTimeSec = rawSourceTime,
+            exactForExport = exactForExport
+        ) ?: return
+
+        val animState = VideoFrameExtractor.evaluateAnimation(video.animation, animTimeSec - video.startTimeSec)
+        val x = (eval.x + animState.offsetXNorm) * stageWidth
+        val y = (eval.y + animState.offsetYNorm) * stageHeight
+        val sc = eval.scale * animState.scaleMul
+
+        val cl = video.cropLeft.coerceIn(0f, 0.85f)
+        val ct = video.cropTop.coerceIn(0f, 0.85f)
+        val cr = video.cropRight.coerceIn(cl + 0.1f, 1f)
+        val cb = video.cropBottom.coerceIn(ct + 0.1f, 1f)
+        val srcRect = Rect(
+            (cl * bmp.width).toInt().coerceIn(0, bmp.width - 1),
+            (ct * bmp.height).toInt().coerceIn(0, bmp.height - 1),
+            (cr * bmp.width).toInt().coerceIn(1, bmp.width),
+            (cb * bmp.height).toInt().coerceIn(1, bmp.height)
+        )
+        val srcAspect = srcRect.width().coerceAtLeast(1).toFloat() / srcRect.height().coerceAtLeast(1).toFloat()
+        val baseH = minOf(stageWidth, stageHeight) * 0.56f * sc
+        val drawW = baseH * srcAspect.coerceIn(0.4f, 2.4f)
+        val drawH = baseH
+
+        bitmapPaint.alpha = (video.opacity * animState.alphaMul * 255f).toInt().coerceIn(0, 255)
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(eval.rotationDeg)
+        if (eval.flipped) canvas.scale(-1f, 1f)
+        canvas.drawBitmap(
+            bmp,
+            srcRect,
+            RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f),
+            bitmapPaint
+        )
+        canvas.restore()
+        bitmapPaint.alpha = 255
+
+        if (isSelected) {
+            val strokeScale = (minOf(stageWidth, stageHeight) / 1080f).coerceAtLeast(1f)
+            selStroke.strokeWidth = 2.5f * strokeScale
+            val hw = drawW * 0.52f
+            val hh = drawH * 0.52f
+            canvas.drawRect(x - hw, y - hh, x + hw, y + hh, selStroke)
+            val dr = 6.5f * strokeScale
+            listOf(
+                x - hw to y - hh, x to y - hh, x + hw to y - hh,
+                x + hw to y, x + hw to y + hh, x to y + hh,
+                x - hw to y + hh, x - hw to y
+            ).forEach { (hx, hy) -> canvas.drawCircle(hx, hy, dr, selDot) }
         }
     }
 
@@ -175,6 +288,7 @@ object StudioStageRenderer {
         stageWidth: Float,
         stageHeight: Float,
         timeSec: Float,
+        animTimeSec: Float,
         isSelected: Boolean
     ) {
         if (!shape.isVisible || timeSec < shape.startTimeSec || timeSec > shape.endTimeSec) return
@@ -187,8 +301,8 @@ object StudioStageRenderer {
             endY = shape.endY,
             baseScale = shape.scale,
             baseFlipped = shape.flippedHorizontal,
-            basePose = com.example.model.CharacterPose.STANDING,
-            baseHandPose = com.example.model.ChromaHandPose.NEUTRAL,
+            basePose = CharacterPose.STANDING,
+            baseHandPose = ChromaHandPose.NEUTRAL,
             baseSpeaking = false,
             smoothMotion = shape.smoothMotion,
             keyframes = shape.activityKeyframes,
@@ -196,12 +310,13 @@ object StudioStageRenderer {
             baseRotationDeg = shape.rotationDeg
         )
 
-        val x = eval.x * stageWidth
-        val y = eval.y * stageHeight
-        val r = minOf(stageWidth, stageHeight) * 0.12f * eval.scale
+        val animState = VideoFrameExtractor.evaluateAnimation(shape.animation, animTimeSec - shape.startTimeSec)
+        val x = (eval.x + animState.offsetXNorm) * stageWidth
+        val y = (eval.y + animState.offsetYNorm) * stageHeight
+        val r = minOf(stageWidth, stageHeight) * 0.12f * eval.scale * animState.scaleMul
 
         shapeFillPaint.color = shape.fillColorHex.toInt()
-        shapeFillPaint.alpha = (shape.opacity * 255).toInt().coerceIn(0, 255)
+        shapeFillPaint.alpha = (shape.opacity * animState.alphaMul * 255).toInt().coerceIn(0, 255)
 
         canvas.save()
         canvas.translate(x, y)

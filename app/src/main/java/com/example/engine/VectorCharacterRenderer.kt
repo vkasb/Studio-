@@ -56,21 +56,24 @@ object VectorCharacterRenderer {
             baseSpeaking = layer.isSpeaking,
             smoothMotion = layer.smoothMotion,
             keyframes = layer.activityKeyframes,
-            timeSec = timeSec
+            timeSec = timeSec,
+            baseRotationDeg = layer.rotationDeg
         )
 
-        val posX = eval.x * stageWidth
-        val posY = eval.y * stageHeight
+        val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
+        val effTime = animTimeSec * layer.speed.coerceIn(0.25f, 3.0f)
+        val posX = (eval.x + animState.offsetXNorm) * stageWidth
+        val posY = (eval.y + animState.offsetYNorm) * stageHeight
         val isMoving = (eval.isMoving || eval.pose == CharacterPose.WALK || eval.pose == CharacterPose.RUN) &&
             eval.pose != CharacterPose.SEATED_PADMASANA &&
             eval.pose != CharacterPose.SLEEP &&
             template.silhouette != GenderSilhouette.SPECTRAL
 
-        val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale
+        val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale * animState.scaleMul
         val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK
         val speakEnergy = if (talkActive) {
             if (audioAmplitude > 0.02f) audioAmplitude.coerceIn(0f, 1f)
-            else (0.28f + 0.62f * abs(sin(animTimeSec * 12f))).coerceIn(0f, 1f)
+            else (0.28f + 0.62f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
         } else 0f
 
         val walkSpeed = when (eval.pose) {
@@ -79,9 +82,9 @@ object VectorCharacterRenderer {
             CharacterPose.DANCE -> 7.5f
             else -> 6.5f
         }
-        val walkPhase = if (isMoving || eval.pose == CharacterPose.DANCE) animTimeSec * walkSpeed else 0f
+        val walkPhase = if (isMoving || eval.pose == CharacterPose.DANCE) effTime * walkSpeed else 0f
         val walkBob = when (eval.pose) {
-            CharacterPose.DANCE -> abs(sin(animTimeSec * 7.5f)) * -9f
+            CharacterPose.DANCE -> abs(sin(effTime * 7.5f)) * -9f
             CharacterPose.FALL -> 38f
             CharacterPose.SLEEP -> 62f
             CharacterPose.RUN -> abs(sin(walkPhase)) * -9f
@@ -89,24 +92,29 @@ object VectorCharacterRenderer {
             else -> if (isMoving) abs(sin(walkPhase)) * -5f else 0f
         }
         val spectralFloat = if (template.silhouette == GenderSilhouette.SPECTRAL) {
-            sin(animTimeSec * 3.2f) * 12f
+            sin(effTime * 3.2f) * 12f
         } else 0f
-        val breathBob = sin(animTimeSec * 2.0f) * 1.2f
+        val breathBob = sin(effTime * 2.0f) * 1.2f
 
-        val bodyTilt = when (eval.pose) {
+        val bodyTilt = eval.rotationDeg + when (eval.pose) {
             CharacterPose.RUN -> 11f
             CharacterPose.WALK -> 3f
             CharacterPose.FALL -> -62f
             CharacterPose.SLEEP -> -88f
             CharacterPose.PUNCH -> 12f
             CharacterPose.KICK -> -12f
-            CharacterPose.DANCE -> sin(animTimeSec * 3.8f) * 8f
+            CharacterPose.DANCE -> sin(effTime * 3.8f) * 8f
             else -> 0f
         }
 
         val activeEmotion = if (eval.pose == CharacterPose.ANGRY_POSE) CharacterEmotion.ANGRY else layer.emotion
+        val alphaInt = (layer.opacity * animState.alphaMul * 255f).toInt().coerceIn(0, 255)
 
-        canvas.save()
+        val savedLayer = if (alphaInt < 252) {
+            canvas.saveLayerAlpha(0f, 0f, stageWidth, stageHeight, alphaInt)
+        } else {
+            canvas.save()
+        }
         canvas.translate(posX, posY + (walkBob + spectralFloat + breathBob) * baseScale)
         if (eval.flipped) {
             canvas.scale(-baseScale, baseScale)
@@ -127,14 +135,14 @@ object VectorCharacterRenderer {
             template = template,
             pose = eval.pose,
             emotion = activeEmotion,
-            timeSec = animTimeSec,
+            timeSec = effTime,
             walkPhase = walkPhase,
             isMoving = isMoving,
             speakEnergy = speakEnergy,
             isTalking = talkActive
         )
 
-        canvas.restore()
+        canvas.restoreToCount(savedLayer)
 
         // 8-dot Alight Motion Selection Handles in editor preview
         if (isSelected) {

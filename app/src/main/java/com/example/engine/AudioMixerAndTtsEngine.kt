@@ -217,17 +217,26 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         voiceVolume: Float,
         bgmPath: String?,
         bgmVolume: Float,
-        seekSec: Float
+        seekSec: Float,
+        voiceTrimStartSec: Float = 0f,
+        voiceSpeed: Float = 1.0f,
+        bgmTrimStartSec: Float = 0f,
+        bgmSpeed: Float = 1.0f
     ) {
         stopTimelineAudioPlayback()
-        val seekMs = (seekSec * 1000f).toInt().coerceAtLeast(0)
+        val voiceSeekMs = ((seekSec + voiceTrimStartSec) * 1000f).toInt().coerceAtLeast(0)
+        val bgmSeekMs = ((seekSec + bgmTrimStartSec) * 1000f).toInt().coerceAtLeast(0)
 
         if (!voicePath.isNullOrBlank() && File(voicePath).exists()) {
             runCatching {
                 voicePlayer = MediaPlayer().apply {
                     setDataSource(voicePath)
                     prepare()
-                    if (seekMs < duration) seekTo(seekMs)
+                    if (voiceSeekMs < duration) seekTo(voiceSeekMs)
+                    val spd = voiceSpeed.coerceIn(0.5f, 2.0f)
+                    if (kotlin.math.abs(spd - 1.0f) > 0.01f) {
+                        runCatching { playbackParams = playbackParams.setSpeed(spd) }
+                    }
                     setVolume(voiceVolume, voiceVolume)
                     start()
                 }
@@ -239,7 +248,11 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                     setDataSource(bgmPath)
                     isLooping = true
                     prepare()
-                    if (duration > 0) seekTo(seekMs % duration)
+                    if (duration > 0) seekTo(bgmSeekMs % duration)
+                    val spd = bgmSpeed.coerceIn(0.5f, 2.0f)
+                    if (kotlin.math.abs(spd - 1.0f) > 0.01f) {
+                        runCatching { playbackParams = playbackParams.setSpeed(spd) }
+                    }
                     setVolume(bgmVolume, bgmVolume)
                     start()
                 }

@@ -62,24 +62,37 @@ object VectorSceneRenderer {
         height: Float,
         chromaKeyEnabled: Boolean,
         activeScene: SceneKeyframe?,
-        timeSec: Float
+        timeSec: Float,
+        fallbackBgPreset: com.example.model.StageBgPreset = com.example.model.StageBgPreset.DARK_VOID
     ) {
         if (chromaKeyEnabled || activeScene?.backgroundMode == BackgroundMode.CHROMA_GREEN) {
             canvas.drawColor(Color.parseColor("#00FF00"))
             return
         }
 
-        if (activeScene != null && !activeScene.isVisible) {
+        if (activeScene == null) {
+            val emptyColor = when (fallbackBgPreset) {
+                com.example.model.StageBgPreset.CHROMA_GREEN -> Color.parseColor("#00FF00")
+                com.example.model.StageBgPreset.PURE_WHITE -> Color.WHITE
+                com.example.model.StageBgPreset.LIGHT_GREY -> Color.parseColor("#E6E6E6")
+                com.example.model.StageBgPreset.DARK_VOID,
+                com.example.model.StageBgPreset.VECTOR_SCENE -> Color.parseColor("#181C2B")
+            }
+            canvas.drawColor(emptyColor)
+            return
+        }
+
+        if (!activeScene.isVisible) {
             canvas.drawColor(Color.parseColor("#141622"))
             return
         }
 
-        if (activeScene?.backgroundMode == BackgroundMode.SOLID_PRESET) {
+        if (activeScene.backgroundMode == BackgroundMode.SOLID_PRESET) {
             canvas.drawColor(activeScene.solidColorHex.toInt())
             return
         }
 
-        if (activeScene?.backgroundMode == BackgroundMode.IMAGE_FILE && !activeScene.imagePath.isNullOrBlank()) {
+        if (activeScene.backgroundMode == BackgroundMode.IMAGE_FILE && !activeScene.imagePath.isNullOrBlank()) {
             val bmp = loadCachedBitmap(activeScene.imagePath)
             if (bmp != null) {
                 drawCenterCropBitmap(canvas, bmp, width, height)
@@ -87,7 +100,7 @@ object VectorSceneRenderer {
             }
         }
 
-        val scene = BuiltInCatalog.findScene(activeScene?.vectorSceneId ?: "village_dawn")
+        val scene = BuiltInCatalog.findScene(activeScene.vectorSceneId)
         val horizonY = height * 0.62f
 
         // Sky gradient

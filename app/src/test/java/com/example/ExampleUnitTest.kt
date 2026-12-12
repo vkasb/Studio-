@@ -302,5 +302,158 @@ class ExampleUnitTest {
         assertTrue(slideLeft.offsetXNorm < 0f)
         assertTrue(slideRight.offsetXNorm > 0f)
     }
+
+    @Test
+    fun `new studio project starts completely empty with zero dummy layers`() {
+        val fresh = StudioProject(id = "fresh_01", title = "Empty Studio")
+        assertTrue(fresh.spriteCharacters.isEmpty())
+        assertTrue(fresh.characters.isEmpty())
+        assertTrue(fresh.shapes.isEmpty())
+        assertTrue(fresh.props.isEmpty())
+        assertTrue(fresh.videos.isEmpty())
+        assertTrue(fresh.sceneKeyframes.isEmpty())
+        assertTrue(fresh.textOverlays.isEmpty())
+        assertTrue(fresh.audioTracks.isEmpty())
+    }
+
+    @Test
+    fun `timeline snap modes FREE and SNAP behave accurately with guide line detection`() {
+        val edges = listOf(0f, 3.0f, 6.5f, 10.0f)
+
+        // FREE mode never snaps or outputs alignment guide even near an edge
+        val freeRes = com.example.engine.TimelineAndCameraMath.snapMoveClipStart(
+            rawStartSec = 3.05f,
+            clipDurationSec = 2.0f,
+            snapMode = com.example.model.TimelineSnapMode.FREE,
+            snapEdges = edges,
+            toleranceSec = 0.25f,
+            gridSnapEnabled = true
+        )
+        assertEquals(3.05f, freeRes.valueSec, 0.0001f)
+        assertEquals(null, freeRes.guideTimeSec)
+
+        // SNAP mode snaps start edge within tolerance and sets exact guide
+        val snapStart = com.example.engine.TimelineAndCameraMath.snapMoveClipStart(
+            rawStartSec = 3.08f,
+            clipDurationSec = 2.0f,
+            snapMode = com.example.model.TimelineSnapMode.SNAP,
+            snapEdges = edges,
+            toleranceSec = 0.25f,
+            gridSnapEnabled = false
+        )
+        assertEquals(3.0f, snapStart.valueSec, 0.0001f)
+        assertEquals(3.0f, snapStart.guideTimeSec!!, 0.0001f)
+
+        // SNAP mode snaps end edge (start + 2.0 = 6.45 -> 6.5) -> start = 4.5, guide = 6.5
+        val snapEnd = com.example.engine.TimelineAndCameraMath.snapMoveClipStart(
+            rawStartSec = 4.45f,
+            clipDurationSec = 2.0f,
+            snapMode = com.example.model.TimelineSnapMode.SNAP,
+            snapEdges = edges,
+            toleranceSec = 0.25f,
+            gridSnapEnabled = false
+        )
+        assertEquals(4.5f, snapEnd.valueSec, 0.0001f)
+        assertEquals(6.5f, snapEnd.guideTimeSec!!, 0.0001f)
+
+        // Distant timestamp ignores snap and produces null guide
+        val farRes = com.example.engine.TimelineAndCameraMath.snapEdgeTimestamp(
+            rawSec = 4.8f,
+            snapMode = com.example.model.TimelineSnapMode.SNAP,
+            snapEdges = edges,
+            toleranceSec = 0.2f,
+            gridSnapEnabled = false
+        )
+        assertEquals(4.8f, farRes.valueSec, 0.0001f)
+        assertEquals(null, farRes.guideTimeSec)
+    }
+
+    @Test
+    fun `auto arrange packs unlocked clips end-to-end starting at 0s while preserving locked intervals`() {
+        assertTrue(com.example.engine.TimelineAndCameraMath.packClipSpansAutoArrange(emptyList()).isEmpty())
+
+        val spans = listOf(
+            com.example.engine.TimelineSpanItem("c1", startSec = 1.5f, endSec = 3.5f, isLocked = false), // dur 2.0
+            com.example.engine.TimelineSpanItem("locked_mid", startSec = 3.0f, endSec = 5.0f, isLocked = true), // fixed [3, 5]
+            com.example.engine.TimelineSpanItem("c2", startSec = 6.2f, endSec = 8.2f, isLocked = false), // dur 2.0
+            com.example.engine.TimelineSpanItem("c3", startSec = 10.0f, endSec = 11.5f, isLocked = false) // dur 1.5
+        )
+        val packed = com.example.engine.TimelineAndCameraMath.packClipSpansAutoArrange(spans)
+
+        // c1 fits cleanly at [0.0, 2.0] before locked [3.0, 5.0]
+        assertEquals(0.0f, packed["c1"]!!.first, 0.001f)
+        assertEquals(2.0f, packed["c1"]!!.second, 0.001f)
+
+        // locked_mid stays untouched at [3.0, 5.0]
+        assertEquals(3.0f, packed["locked_mid"]!!.first, 0.001f)
+        assertEquals(5.0f, packed["locked_mid"]!!.second, 0.001f)
+
+        // c2 (dur 2.0) would overlap [3.0, 5.0] at 2.0..4.0, so jumps cleanly to [5.0, 7.0]
+        assertEquals(5.0f, packed["c2"]!!.first, 0.001f)
+        assertEquals(7.0f, packed["c2"]!!.second, 0.001f)
+
+        // c3 packs right after c2 at [7.0, 8.5]
+        assertEquals(7.0f, packed["c3"]!!.first, 0.001f)
+        assertEquals(8.5f, packed["c3"]!!.second, 0.001f)
+    }
+
+    @Test
+    fun `timeline playhead mapping and centroid pinch scroll math preserve anchored timestamp`() {
+        assertEquals(0f, com.example.engine.TimelineAndCameraMath.pointerXToPlayheadSec(-40f, 1000f, 20f), 0.001f)
+        assertEquals(20f, com.example.engine.TimelineAndCameraMath.pointerXToPlayheadSec(1500f, 1000f, 20f), 0.001f)
+        assertEquals(10f, com.example.engine.TimelineAndCameraMath.pointerXToPlayheadSec(500f, 1000f, 20f), 0.001f)
+
+        val viewportW = 800f
+        val oldW = 800f
+        val newW = 2400f // zoomed 3x
+        val centroidX = 400f // midpoint -> fraction 0.5
+        val newScroll = com.example.engine.TimelineAndCameraMath.computeCentroidScrollPx(
+            oldScrollPx = 0f,
+            oldTrackWidthPx = oldW,
+            newTrackWidthPx = newW,
+            viewportWidthPx = viewportW,
+            localCentroidX = centroidX
+        )
+        // Content position under centroid at old zoom: (0 + 400)/800 = 0.5 -> at new zoom: 0.5*2400 - 400 = 800
+        assertEquals(800f, newScroll, 0.5f)
+    }
+
+    @Test
+    fun `preview camera pinch pan and stage coordinate transforms round-trip accurately`() {
+        val stageW = 1080f
+        val stageH = 1920f
+        val (sx, sy) = com.example.engine.TimelineAndCameraMath.stageNormToScreen(
+            nx = 0.35f, ny = 0.72f,
+            stageWidthPx = stageW, stageHeightPx = stageH,
+            cameraZoom = 2.5f, cameraPanX = -0.18f, cameraPanY = 0.24f
+        )
+        val (nxOut, nyOut) = com.example.engine.TimelineAndCameraMath.screenToStageNorm(
+            sx = sx, sy = sy,
+            stageWidthPx = stageW, stageHeightPx = stageH,
+            cameraZoom = 2.5f, cameraPanX = -0.18f, cameraPanY = 0.24f
+        )
+        assertEquals(0.35f, nxOut, 0.0005f)
+        assertEquals(0.72f, nyOut, 0.0005f)
+
+        val cam = com.example.engine.TimelineAndCameraMath.computeCameraPinchPan(
+            currentZoom = 1.0f,
+            currentPanX = 0f,
+            currentPanY = 0f,
+            zoomChange = 2.0f,
+            panDeltaXPx = 0f,
+            panDeltaYPx = 0f,
+            centroidXPx = stageW * 0.75f,
+            centroidYPx = stageH * 0.25f,
+            stageWidthPx = stageW,
+            stageHeightPx = stageH
+        )
+        assertEquals(2.0f, cam.zoom, 0.001f)
+        // Stage point (0.75, 0.25) under fingers before pinch stays at screen (0.75*W, 0.25*H) after zoom
+        val (afterSx, afterSy) = com.example.engine.TimelineAndCameraMath.stageNormToScreen(
+            0.75f, 0.25f, stageW, stageH, cam.zoom, cam.panX, cam.panY
+        )
+        assertEquals(stageW * 0.75f, afterSx, 0.5f)
+        assertEquals(stageH * 0.25f, afterSy, 0.5f)
+    }
 }
 

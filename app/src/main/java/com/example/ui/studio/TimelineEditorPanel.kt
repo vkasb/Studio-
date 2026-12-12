@@ -6,8 +6,9 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,25 +36,20 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -65,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,18 +74,24 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.TimelineAndCameraMath
 import com.example.model.StudioProject
+import com.example.model.TimelineLayerType
+import com.example.model.TimelineSnapMode
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
@@ -103,6 +106,7 @@ import kotlin.math.roundToInt
 private data class TimelineDisplayLayer(
     val id: String,
     val name: String,
+    val layerType: TimelineLayerType,
     val startSec: Float,
     val endSec: Float,
     val isVisible: Boolean,
@@ -120,7 +124,8 @@ fun TimelineEditorPanel(
     playheadSec: Float,
     isPlaying: Boolean,
     isRecordingActivity: Boolean,
-    magnetSnapEnabled: Boolean,
+    snapMode: TimelineSnapMode,
+    snapGuideTimeSec: Float?,
     gridSnapEnabled: Boolean,
     timelineZoom: Float,
     liveDragHud: String?,
@@ -133,32 +138,40 @@ fun TimelineEditorPanel(
     onTogglePlay: () -> Unit,
     onJumpEnd: () -> Unit,
     onSplitAtPlayhead: () -> Unit,
-    onToggleMagnetSnap: () -> Unit,
+    onSnapModeChange: (TimelineSnapMode) -> Unit,
+    onAutoArrangeSelectedLayer: () -> Unit,
     onToggleGridSnap: () -> Unit,
     onTimelineZoomChange: (Float) -> Unit,
     onToggleRecordActivity: () -> Unit,
     onSnapshotKeyframe: () -> Unit,
     onResetCamera: () -> Unit,
+    onPlayheadScrubStart: () -> Unit,
     onSeek: (Float) -> Unit,
     onSetDuration: (Float) -> Unit,
     onSelectLayer: (String?) -> Unit,
     onDoubleTapClip: (String) -> Unit,
-    onDragClipStart: () -> Unit,
+    onDragClipStart: (String) -> Unit,
     onDragClipEnd: () -> Unit,
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeClipLeft: (String, Float) -> Unit,
-    onResizeClipRight: (String, Float) -> Unit,
-    onOpenScenePicker: () -> Unit,
-    onOpenTextEditor: () -> Unit,
-    onOpenAudioStudio: () -> Unit,
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeClipLeft: (String, Float, Float) -> Unit,
+    onResizeClipRight: (String, Float, Float) -> Unit,
+    onAddToLayer: (TimelineLayerType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showDurationDialog by remember { mutableStateOf(false) }
     val timelineScrollState = rememberScrollState()
+    var pendingPinchScrollPx by remember { mutableStateOf<Float?>(null) }
+
     val curZoom by rememberUpdatedState(timelineZoom)
     val curOnZoomChange by rememberUpdatedState(onTimelineZoomChange)
+
+    LaunchedEffect(timelineScrollState.maxValue, pendingPinchScrollPx) {
+        val target = pendingPinchScrollPx ?: return@LaunchedEffect
+        timelineScrollState.scrollTo(target.roundToInt().coerceIn(0, timelineScrollState.maxValue))
+        pendingPinchScrollPx = null
+    }
 
     val displayLayers = remember(project) {
         buildList {
@@ -167,6 +180,7 @@ fun TimelineEditorPanel(
                     TimelineDisplayLayer(
                         id = sp.id,
                         name = sp.name,
+                        layerType = TimelineLayerType.CHROMA_CHARACTER,
                         startSec = sp.startTimeSec,
                         endSec = sp.endTimeSec,
                         isVisible = sp.isVisible,
@@ -184,6 +198,7 @@ fun TimelineEditorPanel(
                     TimelineDisplayLayer(
                         id = ch.id,
                         name = ch.name,
+                        layerType = TimelineLayerType.CHARACTER,
                         startSec = ch.startTimeSec,
                         endSec = ch.endTimeSec,
                         isVisible = ch.isVisible,
@@ -201,6 +216,7 @@ fun TimelineEditorPanel(
                     TimelineDisplayLayer(
                         id = sh.id,
                         name = sh.name,
+                        layerType = TimelineLayerType.SHAPE,
                         startSec = sh.startTimeSec,
                         endSec = sh.endTimeSec,
                         isVisible = sh.isVisible,
@@ -218,6 +234,7 @@ fun TimelineEditorPanel(
                     TimelineDisplayLayer(
                         id = pr.id,
                         name = pr.name,
+                        layerType = TimelineLayerType.IMAGE_PROP,
                         startSec = pr.startTimeSec,
                         endSec = pr.endTimeSec,
                         isVisible = pr.isVisible,
@@ -249,103 +266,119 @@ fun TimelineEditorPanel(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xFF141622))
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressedCount = event.changes.count { it.pressed }
-                        if (pressedCount >= 2) {
-                            val zoomChange = event.calculateZoom()
-                            if (abs(zoomChange - 1f) > 0.01f) {
-                                curOnZoomChange((curZoom * zoomChange).coerceIn(0.5f, 6.0f))
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                        if (event.changes.none { it.pressed }) break
-                    }
-                }
-            }
     ) {
-        // 1. Pro Video Editor Transport Bar (Undo, Redo, |<, Play, >|, Split, SNAP, GRID, Zoom, REC, +Key, Fit)
+        // 1. Pro Video Editor Transport Bar (Undo, Redo, |<, Play, >|, Split, 3-mode Snap, Grid, Zoom, REC, +Key, Fit)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF171A28))
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onUndo,
                 enabled = canUndo,
-                modifier = Modifier.size(36.dp).testTag("timeline_undo_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_undo_btn")
             ) {
-                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else TextMuted, modifier = Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else TextMuted, modifier = Modifier.size(18.dp))
             }
             IconButton(
                 onClick = onRedo,
                 enabled = canRedo,
-                modifier = Modifier.size(36.dp).testTag("timeline_redo_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_redo_btn")
             ) {
-                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else TextMuted, modifier = Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else TextMuted, modifier = Modifier.size(18.dp))
             }
             IconButton(
                 onClick = onJumpStart,
-                modifier = Modifier.size(36.dp).testTag("timeline_jump_start_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_jump_start_btn")
             ) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Jump to Start", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Jump to Start", tint = Color.White, modifier = Modifier.size(19.dp))
             }
             IconButton(
                 onClick = onTogglePlay,
-                modifier = Modifier.size(40.dp).testTag("timeline_play_pause_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_play_pause_btn")
             ) {
                 Icon(
                     if (isPlaying && !isRecordingActivity) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
             IconButton(
                 onClick = onJumpEnd,
-                modifier = Modifier.size(36.dp).testTag("timeline_jump_end_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_jump_end_btn")
             ) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Jump to End", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.SkipNext, contentDescription = "Jump to End", tint = Color.White, modifier = Modifier.size(19.dp))
             }
             IconButton(
                 onClick = onSplitAtPlayhead,
-                modifier = Modifier.size(36.dp).testTag("timeline_split_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_split_btn")
             ) {
-                Icon(Icons.Default.ContentCut, contentDescription = "Split Clip at Playhead", tint = CyanSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.ContentCut, contentDescription = "Split Clip at Playhead", tint = CyanSecondary, modifier = Modifier.size(17.dp))
             }
+
+            // 3-Mode Snap Segmented Pill: FREE | SNAP | AUTO ARRANGE
             Surface(
-                color = if (magnetSnapEnabled) EmeraldSuccess.copy(alpha = 0.2f) else Color(0xFF23273B),
+                color = Color(0xFF1F2436),
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (magnetSnapEnabled) EmeraldSuccess else StudioBorder),
-                modifier = Modifier
-                    .clickable(onClick = onToggleMagnetSnap)
-                    .testTag("timeline_magnet_snap_btn")
+                border = BorderStroke(1.dp, StudioBorder)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Default.Bolt,
-                        contentDescription = "Magnetic Snap",
-                        tint = if (magnetSnapEnabled) EmeraldSuccess else TextMuted,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Text(
-                        text = if (magnetSnapEnabled) "SNAP" else "FREE",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (magnetSnapEnabled) EmeraldSuccess else TextMuted
-                    )
+                    TimelineSnapMode.entries.forEach { mode ->
+                        val active = snapMode == mode
+                        val accent = when (mode) {
+                            TimelineSnapMode.FREE -> AmberTertiary
+                            TimelineSnapMode.SNAP -> EmeraldSuccess
+                            TimelineSnapMode.AUTO_ARRANGE -> CyanSecondary
+                        }
+                        Surface(
+                            color = if (active) accent.copy(alpha = 0.24f) else Color.Transparent,
+                            shape = RoundedCornerShape(6.dp),
+                            border = if (active) BorderStroke(1.dp, accent) else null,
+                            modifier = Modifier
+                                .clickable {
+                                    if (mode == TimelineSnapMode.AUTO_ARRANGE && snapMode == TimelineSnapMode.AUTO_ARRANGE) {
+                                        onAutoArrangeSelectedLayer()
+                                    } else {
+                                        onSnapModeChange(mode)
+                                    }
+                                }
+                                .testTag("timeline_snap_mode_${mode.name}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (mode == TimelineSnapMode.AUTO_ARRANGE) {
+                                    Icon(
+                                        Icons.Default.AutoFixHigh,
+                                        contentDescription = null,
+                                        tint = if (active) accent else TextMuted,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                }
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 9.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) accent else TextMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
+
             Surface(
                 color = if (gridSnapEnabled) CyanSecondary.copy(alpha = 0.2f) else Color(0xFF23273B),
                 shape = RoundedCornerShape(8.dp),
@@ -374,7 +407,7 @@ fun TimelineEditorPanel(
                 }
             }
 
-            // Timeline Zoom Pill (- / 1.0x / +)
+            // Timeline Zoom Pill (- / 1.0x / + up to 12.0x)
             Surface(
                 color = Color(0xFF23273B),
                 shape = RoundedCornerShape(8.dp),
@@ -390,7 +423,7 @@ fun TimelineEditorPanel(
                         tint = Color.White,
                         modifier = Modifier
                             .size(20.dp)
-                            .clickable { onTimelineZoomChange((timelineZoom - 0.5f).coerceIn(0.5f, 6.0f)) }
+                            .clickable { onTimelineZoomChange((timelineZoom / 1.35f).coerceIn(0.5f, 12.0f)) }
                             .padding(2.dp)
                             .testTag("timeline_zoom_out_btn")
                     )
@@ -409,7 +442,7 @@ fun TimelineEditorPanel(
                         tint = Color.White,
                         modifier = Modifier
                             .size(20.dp)
-                            .clickable { onTimelineZoomChange((timelineZoom + 0.5f).coerceIn(0.5f, 6.0f)) }
+                            .clickable { onTimelineZoomChange((timelineZoom * 1.35f).coerceIn(0.5f, 12.0f)) }
                             .padding(2.dp)
                             .testTag("timeline_zoom_in_btn")
                     )
@@ -445,19 +478,19 @@ fun TimelineEditorPanel(
             }
             IconButton(
                 onClick = onSnapshotKeyframe,
-                modifier = Modifier.size(36.dp).testTag("timeline_keyframe_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_keyframe_btn")
             ) {
-                Icon(Icons.Default.BookmarkAdd, contentDescription = "Record Keyframe", tint = CyanSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.BookmarkAdd, contentDescription = "Record Keyframe", tint = CyanSecondary, modifier = Modifier.size(17.dp))
             }
             IconButton(
                 onClick = onResetCamera,
-                modifier = Modifier.size(36.dp).testTag("timeline_fit_stage_btn")
+                modifier = Modifier.size(34.dp).testTag("timeline_fit_stage_btn")
             ) {
-                Icon(Icons.Default.CropFree, contentDescription = "Reset Stage View", tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.CropFree, contentDescription = "Reset Stage View", tint = Color.White, modifier = Modifier.size(17.dp))
             }
         }
 
-        // Compact Selected Clip Banner (keeps full Multi-Track Timeline ALWAYS visible below)
+        // Compact Selected Clip Banner
         if (selectedName != null) {
             Row(
                 modifier = Modifier
@@ -495,7 +528,7 @@ fun TimelineEditorPanel(
             }
         }
 
-        // 2. Synchronized Time Ruler + Continuous Multi-Track Timeline + Synchronized Playhead + Drag HUD
+        // 2. Synchronized Time Ruler + Multi-Track Timeline + Centroid 2-Finger Pinch Zoom + Smooth Playhead
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -503,154 +536,230 @@ fun TimelineEditorPanel(
         ) {
             val dur = project.durationSec.coerceAtLeast(1f)
             val playFrac = (playheadSec / dur).coerceIn(0f, 1f)
-            val viewportWidth = (maxWidth - 120.dp).coerceAtLeast(150.dp)
-            val zoomedTrackWidth = (viewportWidth * timelineZoom.coerceIn(0.5f, 6.0f)).coerceAtLeast(120.dp)
+            // Header layout: 8dp start pad + 104dp TrackHeaderPill + 8dp spacer = 120dp; plus 8dp end pad = 128dp
+            val viewportWidth = (maxWidth - 128.dp).coerceAtLeast(140.dp)
+            val clampedZoom = timelineZoom.coerceIn(0.5f, 12.0f)
+            val zoomedTrackWidth = (viewportWidth * clampedZoom).coerceAtLeast(120.dp)
             val density = LocalDensity.current
+            val viewportWidthPx = with(density) { viewportWidth.toPx().coerceAtLeast(60f) }
             val zoomedWidthPx = with(density) { zoomedTrackWidth.toPx().coerceAtLeast(60f) }
+            val headerOffsetPx = with(density) { 120.dp.toPx() }
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Ruler Row aligned pixel-for-pixel with TrackHeaderPill column (112dp) + Right Track Viewport
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                        .background(Color(0xFF121420))
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.width(96.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = formatTimecodeFrames(playheadSec, project.fps).take(5),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Surface(
-                            color = Color(0xFF21263B),
-                            shape = RoundedCornerShape(5.dp),
-                            border = BorderStroke(1.dp, StudioBorder),
-                            modifier = Modifier
-                                .clickable { showDurationDialog = true }
-                                .testTag("duration_picker_btn")
-                        ) {
-                            Text(
-                                text = "${project.durationSec.toInt()}s∞",
-                                fontSize = 9.sp,
-                                color = AmberTertiary,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .horizontalScroll(timelineScrollState)
-                            .testTag("timeline_scrubber")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(zoomedTrackWidth)
-                                .fillMaxHeight()
-                                .pointerInput(dur, zoomedWidthPx) {
-                                    detectTapGestures { pos ->
-                                        val frac = (pos.x / zoomedWidthPx).coerceIn(0f, 1f)
-                                        onSeek(frac * dur)
+            val curDur by rememberUpdatedState(dur)
+            val curZoomedWidthPx by rememberUpdatedState(zoomedWidthPx)
+            val curViewportWidthPx by rememberUpdatedState(viewportWidthPx)
+            val curOnSeek by rememberUpdatedState(onSeek)
+            val curOnScrubStart by rememberUpdatedState(onPlayheadScrubStart)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoomChange = event.calculateZoom()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    if (abs(zoomChange - 1f) > 0.005f) {
+                                        val oldZoom = curZoom
+                                        val newZoom = (oldZoom * zoomChange).coerceIn(0.5f, 12.0f)
+                                        val oldW = curViewportWidthPx * oldZoom
+                                        val newW = curViewportWidthPx * newZoom
+                                        val localCx = centroid.x - headerOffsetPx
+                                        val targetScroll = TimelineAndCameraMath.computeCentroidScrollPx(
+                                            oldScrollPx = timelineScrollState.value.toFloat(),
+                                            oldTrackWidthPx = oldW,
+                                            newTrackWidthPx = newW,
+                                            viewportWidthPx = curViewportWidthPx,
+                                            localCentroidX = localCx
+                                        )
+                                        curOnZoomChange(newZoom)
+                                        pendingPinchScrollPx = targetScroll
                                     }
+                                    event.changes.forEach { it.consume() }
                                 }
-                                .pointerInput(dur, zoomedWidthPx) {
-                                    detectHorizontalDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        val deltaSec = (dragAmount / zoomedWidthPx) * dur
-                                        onSeek((playheadSec + deltaSec).coerceIn(0f, dur))
-                                    }
-                                }
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val ticks = (24 * timelineZoom).roundToInt().coerceIn(16, 120)
-                                for (i in 0..ticks) {
-                                    val x = size.width * (i / ticks.toFloat())
-                                    val isMajor = i % 4 == 0
-                                    val tickH = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
-                                    drawLine(
-                                        color = if (isMajor) Color(0xFF6B7399) else Color(0xFF3E4561),
-                                        start = Offset(x, 0f),
-                                        end = Offset(x, tickH),
-                                        strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
-                                    )
-                                }
-                                val playX = size.width * playFrac
-                                drawLine(
-                                    color = Color.White,
-                                    start = Offset(playX, 0f),
-                                    end = Offset(playX, size.height),
-                                    strokeWidth = 2.dp.toPx()
-                                )
+                                if (event.changes.none { it.pressed }) break
                             }
                         }
                     }
-                }
-
-                // Multi-Track Area (tap empty background deselects cleanly!)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(Color(0xFF141622))
-                        .pointerInput(Unit) {
-                            detectTapGestures { onSelectLayer(null) }
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Time Ruler Row aligned pixel-for-pixel with TrackHeaderPill (120dp offset)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .background(Color(0xFF121420))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.width(104.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = formatTimecodeFrames(playheadSec, project.fps).take(5),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                color = Color(0xFF21263B),
+                                shape = RoundedCornerShape(5.dp),
+                                border = BorderStroke(1.dp, StudioBorder),
+                                modifier = Modifier
+                                    .clickable { showDurationDialog = true }
+                                    .testTag("duration_picker_btn")
+                            ) {
+                                Text(
+                                    text = "${project.durationSec.toInt()}s∞",
+                                    fontSize = 9.sp,
+                                    color = AmberTertiary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
                         }
-                ) {
-                    SplitTimelineTrackArea(
-                        project = project,
-                        layers = displayLayers,
-                        zoomedTrackWidth = zoomedTrackWidth,
-                        scrollState = timelineScrollState,
-                        gridSnapEnabled = gridSnapEnabled,
-                        selectedLayerId = selectedLayerId,
-                        playheadSec = playheadSec,
-                        onSelectLayer = onSelectLayer,
-                        onDoubleTapClip = onDoubleTapClip,
-                        onDragStart = onDragClipStart,
-                        onDragEnd = onDragClipEnd,
-                        onToggleVisibility = onToggleVisibility,
-                        onToggleLock = onToggleLock,
-                        onMoveClip = onMoveClip,
-                        onResizeLeft = onResizeClipLeft,
-                        onResizeRight = onResizeClipRight,
-                        onOpenScenePicker = onOpenScenePicker,
-                        onOpenAudioStudio = onOpenAudioStudio,
-                        onOpenTextEditor = onOpenTextEditor,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .horizontalScroll(timelineScrollState, enabled = true)
+                                .testTag("timeline_scrubber")
+                        ) {
+                            // Dedicated Direct-Pointer Playhead Scrubber (smooth, zero jitter)
+                            Box(
+                                modifier = Modifier
+                                    .width(zoomedTrackWidth)
+                                    .fillMaxHeight()
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (currentEvent.changes.count { it.pressed } >= 2) return@awaitEachGesture
+                                            down.consume()
+                                            curOnScrubStart()
+                                            curOnSeek(
+                                                TimelineAndCameraMath.pointerXToPlayheadSec(
+                                                    down.position.x,
+                                                    curZoomedWidthPx,
+                                                    curDur
+                                                )
+                                            )
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val pressed = event.changes.filter { it.pressed }
+                                                if (pressed.size >= 2) break
+                                                val active = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: pressed.firstOrNull()
+                                                if (active == null || !active.pressed) break
+                                                active.consume()
+                                                curOnSeek(
+                                                    TimelineAndCameraMath.pointerXToPlayheadSec(
+                                                        active.position.x,
+                                                        curZoomedWidthPx,
+                                                        curDur
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val ticks = (24 * clampedZoom).roundToInt().coerceIn(16, 180)
+                                    for (i in 0..ticks) {
+                                        val x = size.width * (i / ticks.toFloat())
+                                        val isMajor = i % 4 == 0
+                                        val tickH = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
+                                        drawLine(
+                                            color = if (isMajor) Color(0xFF6B7399) else Color(0xFF3E4561),
+                                            start = Offset(x, size.height - tickH),
+                                            end = Offset(x, size.height),
+                                            strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
+                                        )
+                                    }
+                                    val playX = (size.width * playFrac).coerceIn(0f, size.width)
+                                    val capHalfW = 7.dp.toPx()
+                                    val capTop = 3.dp.toPx()
+                                    val capMidY = 14.dp.toPx()
+                                    val tipY = 21.dp.toPx()
+                                    val handlePath = Path().apply {
+                                        moveTo(playX - capHalfW, capTop)
+                                        lineTo(playX + capHalfW, capTop)
+                                        lineTo(playX + capHalfW, capMidY)
+                                        lineTo(playX, tipY)
+                                        lineTo(playX - capHalfW, capMidY)
+                                        close()
+                                    }
+                                    drawPath(path = handlePath, color = Color.White)
+                                    drawLine(
+                                        color = Color.White,
+                                        start = Offset(playX, tipY),
+                                        end = Offset(playX, size.height),
+                                        strokeWidth = 2.dp.toPx()
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-            // Live Floating Time & Duration HUD while moving or resizing a clip
-            if (liveDragHud != null) {
-                Surface(
-                    color = Color(0xEE0F1322),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, CyanSecondary),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 6.dp)
-                        .testTag("timeline_live_drag_hud")
-                ) {
-                    Text(
-                        text = liveDragHud,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
+                    // Multi-Track Area (ZERO dummy/default lanes; tap empty space deselects cleanly)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(Color(0xFF141622))
+                            .pointerInput(Unit) {
+                                detectTapGestures { onSelectLayer(null) }
+                            }
+                    ) {
+                        SplitTimelineTrackArea(
+                            project = project,
+                            layers = displayLayers,
+                            zoomedTrackWidth = zoomedTrackWidth,
+                            scrollState = timelineScrollState,
+                            snapGuideTimeSec = snapGuideTimeSec,
+                            gridSnapEnabled = gridSnapEnabled,
+                            selectedLayerId = selectedLayerId,
+                            playheadSec = playheadSec,
+                            onSelectLayer = onSelectLayer,
+                            onDoubleTapClip = onDoubleTapClip,
+                            onDragStart = onDragClipStart,
+                            onDragEnd = onDragClipEnd,
+                            onToggleVisibility = onToggleVisibility,
+                            onToggleLock = onToggleLock,
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeClipLeft,
+                            onResizeRight = onResizeClipRight,
+                            onAddToLayer = onAddToLayer,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Live Floating Time & Duration HUD while moving or resizing a clip
+                if (liveDragHud != null) {
+                    Surface(
+                        color = Color(0xEE0F1322),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CyanSecondary),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp)
+                            .testTag("timeline_live_drag_hud")
+                    ) {
+                        Text(
+                            text = liveDragHud,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }
@@ -715,26 +824,31 @@ private fun SplitTimelineTrackArea(
     layers: List<TimelineDisplayLayer>,
     zoomedTrackWidth: Dp,
     scrollState: ScrollState,
+    snapGuideTimeSec: Float?,
     gridSnapEnabled: Boolean,
     selectedLayerId: String?,
     playheadSec: Float,
     onSelectLayer: (String?) -> Unit,
     onDoubleTapClip: (String) -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit,
-    onOpenScenePicker: () -> Unit,
-    onOpenAudioStudio: () -> Unit,
-    onOpenTextEditor: () -> Unit,
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddToLayer: (TimelineLayerType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dur = project.durationSec.coerceAtLeast(1f)
     val playFrac = (playheadSec / dur).coerceIn(0f, 1f)
     val density = LocalDensity.current
+
+    val isTimelineEmpty = project.sceneKeyframes.isEmpty() &&
+        project.videos.isEmpty() &&
+        project.audioTracks.isEmpty() &&
+        project.textOverlays.isEmpty() &&
+        layers.isEmpty()
 
     Box(
         modifier = modifier
@@ -746,7 +860,7 @@ private fun SplitTimelineTrackArea(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 112.dp, end = 8.dp)
+                    .padding(start = 120.dp, end = 8.dp)
                     .clipToBounds()
             ) {
                 Canvas(
@@ -771,185 +885,210 @@ private fun SplitTimelineTrackArea(
             }
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            // 1. Dedicated Multi-Clip Background Track
-            item(key = "bg_track_row") {
-                BackgroundTrackTimelineRow(
-                    scenes = project.sceneKeyframes,
-                    projectDuration = dur,
-                    zoomedTrackWidth = zoomedTrackWidth,
-                    scrollState = scrollState,
-                    selectedLayerId = selectedLayerId,
-                    onSelectClip = { onSelectLayer(it) },
-                    onDeselect = { onSelectLayer(null) },
-                    onDoubleTapClip = onDoubleTapClip,
-                    onToggleVisibility = onToggleVisibility,
-                    onToggleLock = onToggleLock,
-                    onDragStart = onDragStart,
-                    onDragEnd = onDragEnd,
-                    onMoveClip = onMoveClip,
-                    onResizeLeft = onResizeLeft,
-                    onResizeRight = onResizeRight,
-                    onOpenScenePicker = onOpenScenePicker
+        if (isTimelineEmpty) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp)
+                    .testTag("timeline_empty_state"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Timeline is empty — add Character, Chroma PNG, Video, Image, Audio, Text, Background or Shape from bottom bar",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
                 )
             }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // 1. Background Track Clips (only rendered when clips exist)
+                if (project.sceneKeyframes.isNotEmpty()) {
+                    item(key = "bg_track_row") {
+                        BackgroundTrackTimelineRow(
+                            scenes = project.sceneKeyframes,
+                            projectDuration = dur,
+                            zoomedTrackWidth = zoomedTrackWidth,
+                            scrollState = scrollState,
+                            selectedLayerId = selectedLayerId,
+                            onSelectClip = { onSelectLayer(it) },
+                            onDeselect = { onSelectLayer(null) },
+                            onDoubleTapClip = onDoubleTapClip,
+                            onToggleVisibility = onToggleVisibility,
+                            onToggleLock = onToggleLock,
+                            onDragStart = onDragStart,
+                            onDragEnd = onDragEnd,
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeLeft,
+                            onResizeRight = onResizeRight,
+                            onAddBackground = { onAddToLayer(TimelineLayerType.BACKGROUND) }
+                        )
+                    }
+                }
 
-            // 2. Imported Video Clip Tracks
-            if (project.videos.isNotEmpty()) {
-                items(project.videos, key = { "vid_${it.id}" }) { vid ->
-                    VideoTrackTimelineRow(
-                        video = vid,
-                        projectDuration = dur,
-                        zoomedTrackWidth = zoomedTrackWidth,
-                        scrollState = scrollState,
-                        isSelected = selectedLayerId == vid.id,
-                        onSelect = { onSelectLayer(vid.id) },
-                        onDeselect = { onSelectLayer(null) },
-                        onDoubleTap = { onDoubleTapClip(vid.id) },
-                        onToggleVisibility = { onToggleVisibility(vid.id) },
-                        onToggleLock = { onToggleLock(vid.id) },
-                        onDragStart = onDragStart,
-                        onDragEnd = onDragEnd,
-                        onMoveClip = onMoveClip,
-                        onResizeLeft = onResizeLeft,
-                        onResizeRight = onResizeRight
-                    )
+                // 2. Imported Video Clips
+                if (project.videos.isNotEmpty()) {
+                    items(project.videos, key = { "vid_${it.id}" }) { vid ->
+                        VideoTrackTimelineRow(
+                            video = vid,
+                            projectDuration = dur,
+                            zoomedTrackWidth = zoomedTrackWidth,
+                            scrollState = scrollState,
+                            isSelected = selectedLayerId == vid.id,
+                            onSelect = { onSelectLayer(vid.id) },
+                            onDeselect = { onSelectLayer(null) },
+                            onDoubleTap = { onDoubleTapClip(vid.id) },
+                            onToggleVisibility = { onToggleVisibility(vid.id) },
+                            onToggleLock = { onToggleLock(vid.id) },
+                            onDragStart = onDragStart,
+                            onDragEnd = onDragEnd,
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeLeft,
+                            onResizeRight = onResizeRight,
+                            onAddVideo = { onAddToLayer(TimelineLayerType.VIDEO) }
+                        )
+                    }
                 }
-            }
 
-            // 3. Audio / Voice / BGM Tracks with Waveforms
-            if (project.audioTracks.isEmpty()) {
-                item(key = "audio_empty_lane") {
-                    QuickAddLaneRow(
-                        icon = Icons.Default.MusicNote,
-                        badgeColor = Color(0xFFFF3E7F),
-                        label = "+ Record Voice / Voice Changer / BGM",
-                        onClick = onOpenAudioStudio,
-                        testTag = "timeline_quick_audio_btn"
-                    )
+                // 3. Audio / Voice / BGM Tracks
+                if (project.audioTracks.isNotEmpty()) {
+                    items(project.audioTracks, key = { "aud_${it.id}" }) { aud ->
+                        AudioTrackTimelineRow(
+                            track = aud,
+                            projectDuration = dur,
+                            zoomedTrackWidth = zoomedTrackWidth,
+                            scrollState = scrollState,
+                            isSelected = selectedLayerId == aud.id,
+                            onSelect = { onSelectLayer(aud.id) },
+                            onDeselect = { onSelectLayer(null) },
+                            onDoubleTap = { onDoubleTapClip(aud.id) },
+                            onToggleVisibility = { onToggleVisibility(aud.id) },
+                            onToggleLock = { onToggleLock(aud.id) },
+                            onDragStart = onDragStart,
+                            onDragEnd = onDragEnd,
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeLeft,
+                            onResizeRight = onResizeRight,
+                            onAddAudio = { onAddToLayer(TimelineLayerType.AUDIO) }
+                        )
+                    }
                 }
-            } else {
-                items(project.audioTracks, key = { "aud_${it.id}" }) { aud ->
-                    AudioTrackTimelineRow(
-                        track = aud,
-                        projectDuration = dur,
-                        zoomedTrackWidth = zoomedTrackWidth,
-                        scrollState = scrollState,
-                        isSelected = selectedLayerId == aud.id,
-                        onSelect = { onSelectLayer(aud.id) },
-                        onDeselect = { onSelectLayer(null) },
-                        onDoubleTap = { onDoubleTapClip(aud.id) },
-                        onToggleVisibility = { onToggleVisibility(aud.id) },
-                        onToggleLock = { onToggleLock(aud.id) },
-                        onDragStart = onDragStart,
-                        onDragEnd = onDragEnd,
-                        onMoveClip = onMoveClip,
-                        onResizeLeft = onResizeLeft,
-                        onResizeRight = onResizeRight
-                    )
-                }
-            }
 
-            // 4. Text & Auto-Caption Tracks (Hindi / English)
-            if (project.textOverlays.isEmpty()) {
-                item(key = "text_empty_lane") {
-                    QuickAddLaneRow(
-                        icon = Icons.Default.TextFields,
-                        badgeColor = Color(0xFFECA118),
-                        label = "+ Add Text / Hindi-English Auto-Caption",
-                        onClick = onOpenTextEditor,
-                        testTag = "timeline_quick_text_btn"
-                    )
+                // 4. Text & Auto-Caption Tracks
+                if (project.textOverlays.isNotEmpty()) {
+                    items(project.textOverlays, key = { "txt_${it.id}" }) { txt ->
+                        TextTrackTimelineRow(
+                            item = txt,
+                            projectDuration = dur,
+                            zoomedTrackWidth = zoomedTrackWidth,
+                            scrollState = scrollState,
+                            isSelected = selectedLayerId == txt.id,
+                            onSelect = { onSelectLayer(txt.id) },
+                            onDeselect = { onSelectLayer(null) },
+                            onDoubleTap = { onDoubleTapClip(txt.id) },
+                            onToggleVisibility = { onToggleVisibility(txt.id) },
+                            onToggleLock = { onToggleLock(txt.id) },
+                            onDragStart = onDragStart,
+                            onDragEnd = onDragEnd,
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeLeft,
+                            onResizeRight = onResizeRight,
+                            onAddText = { onAddToLayer(TimelineLayerType.TEXT) }
+                        )
+                    }
                 }
-            } else {
-                items(project.textOverlays, key = { "txt_${it.id}" }) { txt ->
-                    TextTrackTimelineRow(
-                        item = txt,
-                        projectDuration = dur,
-                        zoomedTrackWidth = zoomedTrackWidth,
-                        scrollState = scrollState,
-                        isSelected = selectedLayerId == txt.id,
-                        onSelect = { onSelectLayer(txt.id) },
-                        onDeselect = { onSelectLayer(null) },
-                        onDoubleTap = { onDoubleTapClip(txt.id) },
-                        onToggleVisibility = { onToggleVisibility(txt.id) },
-                        onToggleLock = { onToggleLock(txt.id) },
-                        onDragStart = onDragStart,
-                        onDragEnd = onDragEnd,
-                        onMoveClip = onMoveClip,
-                        onResizeLeft = onResizeLeft,
-                        onResizeRight = onResizeRight
-                    )
-                }
-            }
 
-            // 5. Characters, Chroma PNG Sheets, Shapes & Props
-            items(layers, key = { it.id }) { layer ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TrackHeaderPill(
-                        isVisible = layer.isVisible,
-                        isLocked = layer.isLocked,
-                        badgeColor = layer.badgeColor,
-                        icon = layer.icon,
-                        onToggleVisibility = { onToggleVisibility(layer.id) },
-                        onToggleLock = { onToggleLock(layer.id) },
-                        onBadgeClick = { onSelectLayer(layer.id) },
-                        testTagPrefix = "layer_${layer.id}"
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
+                // 5. Characters, Chroma PNG Sheets, Shapes & Image Props
+                items(layers, key = { it.id }) { layer ->
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .horizontalScroll(scrollState)
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        TrackHeaderPill(
+                            isVisible = layer.isVisible,
+                            isLocked = layer.isLocked,
+                            badgeColor = layer.badgeColor,
+                            icon = layer.icon,
+                            onToggleVisibility = { onToggleVisibility(layer.id) },
+                            onToggleLock = { onToggleLock(layer.id) },
+                            onBadgeClick = { onSelectLayer(layer.id) },
+                            onAddClick = { onAddToLayer(layer.layerType) },
+                            testTagPrefix = "layer_${layer.id}"
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .width(zoomedTrackWidth)
+                                .weight(1f)
                                 .fillMaxHeight()
-                                .pointerInput(Unit) { detectTapGestures { onSelectLayer(null) } }
+                                .horizontalScroll(scrollState)
                         ) {
-                            DraggableClipSpan(
-                                clipId = layer.id,
-                                startSec = layer.startSec,
-                                endSec = layer.endSec,
-                                projectDuration = dur,
-                                maxTrackWidth = zoomedTrackWidth,
-                                isSelected = selectedLayerId == layer.id,
-                                isVisible = layer.isVisible,
-                                isLocked = layer.isLocked,
-                                brush = Brush.horizontalGradient(
-                                    listOf(
-                                        if (layer.isVisible) layer.barColor else Color(0xFF33394D),
-                                        if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
-                                    )
-                                ),
-                                borderColor = layer.barColor.copy(alpha = 0.8f),
-                                label = layer.name,
-                                labelColor = Color(0xFF0A1118),
-                                keyframeTimes = layer.keyframeTimes,
-                                onSelect = { onSelectLayer(layer.id) },
-                                onDoubleTap = { onDoubleTapClip(layer.id) },
-                                onLongPress = { onToggleLock(layer.id) },
-                                onDragStart = onDragStart,
-                                onDragEnd = onDragEnd,
-                                onMoveClip = onMoveClip,
-                                onResizeLeft = onResizeLeft,
-                                onResizeRight = onResizeRight
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(zoomedTrackWidth)
+                                    .fillMaxHeight()
+                                    .pointerInput(Unit) { detectTapGestures { onSelectLayer(null) } }
+                            ) {
+                                DraggableClipSpan(
+                                    clipId = layer.id,
+                                    startSec = layer.startSec,
+                                    endSec = layer.endSec,
+                                    projectDuration = dur,
+                                    maxTrackWidth = zoomedTrackWidth,
+                                    isSelected = selectedLayerId == layer.id,
+                                    isVisible = layer.isVisible,
+                                    isLocked = layer.isLocked,
+                                    brush = Brush.horizontalGradient(
+                                        listOf(
+                                            if (layer.isVisible) layer.barColor else Color(0xFF33394D),
+                                            if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
+                                        )
+                                    ),
+                                    borderColor = layer.barColor.copy(alpha = 0.8f),
+                                    label = layer.name,
+                                    labelColor = Color(0xFF0A1118),
+                                    keyframeTimes = layer.keyframeTimes,
+                                    onSelect = { onSelectLayer(layer.id) },
+                                    onDoubleTap = { onDoubleTapClip(layer.id) },
+                                    onLongPress = { onToggleLock(layer.id) },
+                                    onDragStart = onDragStart,
+                                    onDragEnd = onDragEnd,
+                                    onMoveClip = onMoveClip,
+                                    onResizeLeft = onResizeLeft,
+                                    onResizeRight = onResizeRight
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        // Magnetic Snap Vertical Alignment Guide Line
+        if (snapGuideTimeSec != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 120.dp, end = 8.dp)
+                    .clipToBounds()
+            ) {
+                val zoomedPx = with(density) { zoomedTrackWidth.toPx() }
+                val guideFrac = (snapGuideTimeSec / dur).coerceIn(0f, 1f)
+                val guideX = (zoomedPx * guideFrac - scrollState.value).roundToInt()
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(guideX, 0) }
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(CyanSecondary)
+                        .testTag("timeline_snap_guide_line")
+                )
             }
         }
 
@@ -957,7 +1096,7 @@ private fun SplitTimelineTrackArea(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 112.dp, end = 8.dp)
+                .padding(start = 120.dp, end = 8.dp)
                 .clipToBounds()
         ) {
             val zoomedPx = with(density) { zoomedTrackWidth.toPx() }
@@ -967,60 +1106,8 @@ private fun SplitTimelineTrackArea(
                     .offset { IntOffset(playheadX, 0) }
                     .width(2.dp)
                     .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.9f))
+                    .background(Color.White.copy(alpha = 0.92f))
             )
         }
     }
 }
-
-@Composable
-private fun QuickAddLaneRow(
-    icon: ImageVector,
-    badgeColor: Color,
-    label: String,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(34.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            color = Color(0xFF212434),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.width(96.dp).fillMaxHeight().clickable(onClick = onClick)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Surface(
-            color = badgeColor.copy(alpha = 0.10f),
-            shape = RoundedCornerShape(7.dp),
-            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .clickable(onClick = onClick)
-                .testTag(testTag)
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(label, fontSize = 11.sp, color = badgeColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-

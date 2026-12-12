@@ -16,6 +16,9 @@ import com.example.data.network.MediaDownloadRepository
 import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
 import com.example.engine.ExportResult
+import com.example.engine.StudioStageRenderer
+import com.example.engine.TimelineAndCameraMath
+import com.example.engine.TimelineSpanItem
 import com.example.engine.VideoExporter
 import com.example.engine.VideoFrameExtractor
 import com.example.model.ActivityKeyframe
@@ -44,6 +47,7 @@ import com.example.model.StageBgPreset
 import com.example.model.StudioProject
 import com.example.model.TextOverlayItem
 import com.example.model.TextTrackType
+import com.example.model.TimelineSnapMode
 import com.example.model.TtsEngineMode
 import com.example.model.VectorShapeKind
 import com.example.model.VideoLayer
@@ -62,7 +66,6 @@ import kotlin.math.abs
 
 enum class StudioSheetTab {
     NONE,
-    ADD_LAYER,
     CHARACTERS,
     SCENES_PROPS,
     ONLINE_MEDIA,
@@ -139,8 +142,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val isRecordingMic: StateFlow<Boolean> = audioEngine.isRecordingMic
     val micRecordSec: StateFlow<Float> = audioEngine.micRecordSec
 
-    private val _magnetSnapEnabled = MutableStateFlow(true)
-    val magnetSnapEnabled: StateFlow<Boolean> = _magnetSnapEnabled.asStateFlow()
+    private val _snapMode = MutableStateFlow(TimelineSnapMode.SNAP)
+    val snapMode: StateFlow<TimelineSnapMode> = _snapMode.asStateFlow()
+
+    private val _snapGuideTimeSec = MutableStateFlow<Float?>(null)
+    val snapGuideTimeSec: StateFlow<Float?> = _snapGuideTimeSec.asStateFlow()
 
     private val _gridSnapEnabled = MutableStateFlow(false)
     val gridSnapEnabled: StateFlow<Boolean> = _gridSnapEnabled.asStateFlow()
@@ -151,8 +157,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _liveDragHud = MutableStateFlow<String?>(null)
     val liveDragHud: StateFlow<String?> = _liveDragHud.asStateFlow()
 
+    private var _lastEditedClipId: String? = null
+
     // Unified Selected Layer ID across SpriteChar, Character, Video, Shape, Prop, Scene, Text, Audio
-    private val _selectedLayerId = MutableStateFlow<String?>("sprite_queen_1")
+    private val _selectedLayerId = MutableStateFlow<String?>(null)
     val selectedLayerId: StateFlow<String?> = _selectedLayerId.asStateFlow()
 
     private val _selectedLayerTool = MutableStateFlow(SelectedLayerTool.NONE)
@@ -214,11 +222,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var playbackJob: Job? = null
 
-    init {
-        viewModelScope.launch {
-            projectRepo.saveProject(_project.value)
-        }
-    }
+    // Preserve existing saved projects cleanly; do not overwrite DB with dummy starter on launch.
 
     fun clearToast() {
         _toastMessage.value = null
@@ -265,10 +269,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _keyframeEditTarget.value = target
     }
 
-    fun toggleMagnetSnap() {
-        val next = !_magnetSnapEnabled.value
-        _magnetSnapEnabled.value = next
-        showToast(if (next) "Magnetic Snap: ON" else "Magnetic Snap: OFF")
+    fun setSnapMode(mode: TimelineSnapMode) {
+        _snapMode.value = mode
+        _snapGuideTimeSec.value = null
+        if (mode == TimelineSnapMode.AUTO_ARRANGE) {
+            autoArrangeSelectedLayer(recordUndo = true)
+        } else {
+            showToast(
+                when (mode) {
+                    TimelineSnapMode.FREE -> "Snap Mode: FREE (unrestricted)"
+                    TimelineSnapMode.SNAP -> "Snap Mode: SNAP (alignment guides ON)"
+                    TimelineSnapMode.AUTO_ARRANGE -> "Auto Arrange"
+                }
+            )
+        }
     }
 
     fun toggleGridSnap() {
@@ -278,10 +292,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setTimelineZoom(zoom: Float) {
-        _timelineZoom.value = zoom.coerceIn(0.5f, 6.0f)
+        _timelineZoom.value = zoom.coerceIn(0.5f, 12.0f)
     }
 
-    fun beginTimelineDrag() {
+    fun beginTimelineDrag(clipId: String? = null) {
+        _lastEditedClipId = clipId ?: _selectedLayerId.value
         if (undoStack.size >= 40) undoStack.removeFirst()
         undoStack.addLast(_project.value)
         redoStack.clear()
@@ -291,6 +306,165 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun endTimelineDrag() {
         _liveDragHud.value = null
+        _snapGuideTimeSec.value = null
+        val targetId = _lastEditedClipId ?: _selectedLayerId.value
+        _lastEditedClipId = null
+        if (_snapMode.value == TimelineSnapMode.AUTO_ARRANGE && targetId != null) {
+            autoArrangeLayerForClip(targetId, recordUndo = false, showFeedback = false)
+        }
+    }
+
+    fun autoArrangeSelectedLayer(recordUndo: Boolean = true) {
+        val proj = _project.value
+        val targetId = _selectedLayerId.value ?: run {
+            // If no clip is selected, check if exactly one layer category has clips; otherwise prompt clearly.
+            val singleClipId = listOfNotNull(
+                proj.sceneKeyframes.firstOrNull()?.id,
+                proj.videos.firstOrNull()?.id,
+                proj.audioTracks.firstOrNull()?.id,
+                proj.textOverlays.firstOrNull()?.id,
+                proj.spriteCharacters.firstOrNull()?.id,
+                proj.characters.firstOrNull()?.id,
+                proj.props.firstOrNull()?.id,
+                proj.shapes.firstOrNull()?.id
+            ).singleOrNull()
+            if (singleClipId == null) {
+                showToast("AUTO ARRANGE active — select a layer clip to pack gaps")
+                return
+            }
+            singleClipId
+        }
+        autoArrangeLayerForClip(targetId, recordUndo = recordUndo, showFeedback = true)
+    }
+
+    private fun autoArrangeLayerForClip(
+        clipId: String,
+        recordUndo: Boolean,
+        showFeedback: Boolean = true
+    ) {
+        val cur = _project.value
+        val spans = when {
+            cur.sceneKeyframes.any { it.id == clipId } ->
+                cur.sceneKeyframes.map { TimelineSpanItem(it.id, it.timestampSec, it.timestampSec + it.durationSec, it.isLocked) }
+            cur.videos.any { it.id == clipId } ->
+                cur.videos.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            cur.audioTracks.any { it.id == clipId } ->
+                cur.audioTracks.map { TimelineSpanItem(it.id, it.startTimeSec, it.startTimeSec + it.durationSec, it.isLocked) }
+            cur.textOverlays.any { it.id == clipId } ->
+                cur.textOverlays.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            cur.spriteCharacters.any { it.id == clipId } ->
+                cur.spriteCharacters.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            cur.characters.any { it.id == clipId } ->
+                cur.characters.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            cur.props.any { it.id == clipId } ->
+                cur.props.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            cur.shapes.any { it.id == clipId } ->
+                cur.shapes.map { TimelineSpanItem(it.id, it.startTimeSec, it.endTimeSec, it.isLocked) }
+            else -> emptyList()
+        }
+        if (spans.isEmpty()) return
+        val packed = TimelineAndCameraMath.packClipSpansAutoArrange(spans)
+
+        updateProject(recordUndo = recordUndo) { p ->
+            var maxEnd = p.durationSec
+            val next = when {
+                p.sceneKeyframes.any { it.id == clipId } -> {
+                    val arranged = p.sceneKeyframes.map { sc ->
+                        val (ns, ne) = packed[sc.id] ?: (sc.timestampSec to (sc.timestampSec + sc.durationSec))
+                        maxEnd = maxOf(maxEnd, ne)
+                        sc.copy(timestampSec = ns, durationSec = (ne - ns).coerceAtLeast(0.5f))
+                    }.sortedBy { it.timestampSec }
+                    p.copy(sceneKeyframes = arranged, durationSec = maxEnd)
+                }
+                p.videos.any { it.id == clipId } -> {
+                    val arranged = p.videos.map { v ->
+                        val (ns, ne) = packed[v.id] ?: (v.startTimeSec to v.endTimeSec)
+                        val delta = ns - v.startTimeSec
+                        maxEnd = maxOf(maxEnd, ne)
+                        v.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ne,
+                            activityKeyframes = v.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(videos = arranged, durationSec = maxEnd)
+                }
+                p.audioTracks.any { it.id == clipId } -> {
+                    val arranged = p.audioTracks.map { a ->
+                        val (ns, ne) = packed[a.id] ?: (a.startTimeSec to (a.startTimeSec + a.durationSec))
+                        maxEnd = maxOf(maxEnd, ne)
+                        a.copy(startTimeSec = ns, durationSec = (ne - ns).coerceAtLeast(0.4f))
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(audioTracks = arranged, durationSec = maxEnd)
+                }
+                p.textOverlays.any { it.id == clipId } -> {
+                    val arranged = p.textOverlays.map { tx ->
+                        val (ns, ne) = packed[tx.id] ?: (tx.startTimeSec to tx.endTimeSec)
+                        maxEnd = maxOf(maxEnd, ne)
+                        tx.copy(startTimeSec = ns, endTimeSec = ne)
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(textOverlays = arranged, durationSec = maxEnd)
+                }
+                p.spriteCharacters.any { it.id == clipId } -> {
+                    val arranged = p.spriteCharacters.map { sp ->
+                        val (ns, ne) = packed[sp.id] ?: (sp.startTimeSec to sp.endTimeSec)
+                        val delta = ns - sp.startTimeSec
+                        maxEnd = maxOf(maxEnd, ne)
+                        sp.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ne,
+                            activityKeyframes = sp.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(spriteCharacters = arranged, durationSec = maxEnd)
+                }
+                p.characters.any { it.id == clipId } -> {
+                    val arranged = p.characters.map { ch ->
+                        val (ns, ne) = packed[ch.id] ?: (ch.startTimeSec to ch.endTimeSec)
+                        val delta = ns - ch.startTimeSec
+                        maxEnd = maxOf(maxEnd, ne)
+                        ch.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ne,
+                            activityKeyframes = ch.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(characters = arranged, durationSec = maxEnd)
+                }
+                p.props.any { it.id == clipId } -> {
+                    val arranged = p.props.map { pr ->
+                        val (ns, ne) = packed[pr.id] ?: (pr.startTimeSec to pr.endTimeSec)
+                        val delta = ns - pr.startTimeSec
+                        maxEnd = maxOf(maxEnd, ne)
+                        pr.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ne,
+                            activityKeyframes = pr.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(props = arranged, durationSec = maxEnd)
+                }
+                p.shapes.any { it.id == clipId } -> {
+                    val arranged = p.shapes.map { sh ->
+                        val (ns, ne) = packed[sh.id] ?: (sh.startTimeSec to sh.endTimeSec)
+                        val delta = ns - sh.startTimeSec
+                        maxEnd = maxOf(maxEnd, ne)
+                        sh.copy(
+                            startTimeSec = ns,
+                            endTimeSec = ne,
+                            activityKeyframes = sh.activityKeyframes.map { it.copy(timeSec = (it.timeSec + delta).coerceAtLeast(0f)) }
+                        )
+                    }.sortedBy { it.startTimeSec }
+                    p.copy(shapes = arranged, durationSec = maxEnd)
+                }
+                else -> p
+            }
+            viewModelScope.launch { rebuildAudioEnvelope(next) }
+            next
+        }
+        if (showFeedback) {
+            showToast("Auto-arranged selected layer (locked clips preserved)")
+        }
     }
 
     private fun updateDragHudForClip(id: String, proj: StudioProject) {
@@ -431,8 +605,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isRecordingActivity.value = recording
         val proj = _project.value
         val cur = _playheadSec.value
-        val voiceTrack = proj.audioTracks.firstOrNull { !it.isBgm && it.isVisible && !it.isMuted }
-        val bgmTrack = proj.audioTracks.firstOrNull { it.isBgm && it.isVisible && !it.isMuted }
+        val voiceTrack = proj.audioTracks.firstOrNull { !it.isBgm && it.isVisible && !it.isMuted && cur >= it.startTimeSec && cur <= it.startTimeSec + it.durationSec }
+            ?: proj.audioTracks.firstOrNull { !it.isBgm && it.isVisible && !it.isMuted }
+        val bgmTrack = proj.audioTracks.firstOrNull { it.isBgm && it.isVisible && !it.isMuted && cur >= it.startTimeSec && cur <= it.startTimeSec + it.durationSec }
+            ?: proj.audioTracks.firstOrNull { it.isBgm && it.isVisible && !it.isMuted }
         val voiceSeek = if (voiceTrack != null) (cur - voiceTrack.startTimeSec).coerceAtLeast(0f) else 0f
         audioEngine.startTimelineAudioPlayback(
             voicePath = if (voiceTrack != null && cur >= voiceTrack.startTimeSec - 0.1f && cur <= voiceTrack.startTimeSec + voiceTrack.durationSec) voiceTrack.filePath else null,
@@ -485,15 +661,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun jumpToStart() = seekTo(0f)
     fun jumpToEnd() = seekTo(_project.value.durationSec)
 
+    fun beginPlayheadScrub() {
+        if (_isPlaying.value) {
+            pausePlayback()
+        }
+    }
+
     fun seekTo(sec: Float) {
-        val clamped = sec.coerceIn(0f, _project.value.durationSec)
+        val clamped = sec.coerceIn(0f, _project.value.durationSec.coerceAtLeast(1f))
         _playheadSec.value = clamped
         updateLiveAmplitude(clamped)
-        if (_isPlaying.value) {
-            val wasRec = _isRecordingActivity.value
-            pausePlayback()
-            startPlayback(wasRec)
-        }
     }
 
     private fun updateLiveAmplitude(timeSec: Float) {
@@ -783,56 +960,46 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return edges
     }
 
-    private fun snapTime(rawSec: Float, excludeId: String?, proj: StudioProject): Float {
-        var candidate = rawSec.coerceAtLeast(0f)
-        if (_gridSnapEnabled.value) {
-            candidate = (kotlin.math.round(candidate * 2f) / 2f).coerceAtLeast(0f)
-        }
-        if (!_magnetSnapEnabled.value) return candidate
-        val tol = (proj.durationSec * 0.018f).coerceIn(0.22f, 1.2f)
-        var best = candidate
-        var bestDist = tol
-        for (edge in collectSnapEdges(proj, excludeId)) {
-            val d = abs(candidate - edge)
-            if (d < bestDist) {
-                bestDist = d
-                best = edge
-            }
-        }
-        return best.coerceAtLeast(0f)
+    private fun snapTime(
+        rawSec: Float,
+        excludeId: String?,
+        proj: StudioProject,
+        trackWidthPx: Float = 800f
+    ): Float {
+        val tol = TimelineAndCameraMath.computeSnapToleranceSec(proj.durationSec, trackWidthPx)
+        val res = TimelineAndCameraMath.snapEdgeTimestamp(
+            rawSec = rawSec,
+            snapMode = _snapMode.value,
+            snapEdges = collectSnapEdges(proj, excludeId),
+            toleranceSec = tol,
+            gridSnapEnabled = _gridSnapEnabled.value
+        )
+        _snapGuideTimeSec.value = res.guideTimeSec
+        return res.valueSec
     }
 
     /**
      * Slides ANY clip (Video, Scene, Character, Sprite, Shape, Prop, Text, Audio) horizontally on the timeline
-     * preserving duration, with grid & magnetic edge snapping on both left & right clip edges!
+     * preserving duration, with 3-mode snap (FREE / SNAP with alignment guide / AUTO ARRANGE).
      */
-    fun moveClipTiming(id: String, rawNewStartSec: Float) {
+    fun moveClipTiming(id: String, rawNewStartSec: Float, trackWidthPx: Float = 800f) {
         if (isLayerLocked(id)) return
+        _lastEditedClipId = id
         val proj = _project.value
+        val edges = collectSnapEdges(proj, id)
+        val tol = TimelineAndCameraMath.computeSnapToleranceSec(proj.durationSec, trackWidthPx)
 
         fun snapSpanStart(startProposal: Float, clipDur: Float): Float {
-            var sClean = startProposal.coerceAtLeast(0f)
-            if (_gridSnapEnabled.value) {
-                sClean = (kotlin.math.round(sClean * 2f) / 2f).coerceAtLeast(0f)
-            }
-            if (!_magnetSnapEnabled.value) return sClean
-            val edges = collectSnapEdges(proj, id)
-            val tol = (proj.durationSec * 0.018f).coerceIn(0.22f, 1.2f)
-            var bestStart = sClean
-            var bestDist = tol
-            for (e in edges) {
-                val dStart = abs(sClean - e)
-                if (dStart < bestDist) {
-                    bestDist = dStart
-                    bestStart = e
-                }
-                val dEnd = abs((sClean + clipDur) - e)
-                if (dEnd < bestDist && e - clipDur >= 0f) {
-                    bestDist = dEnd
-                    bestStart = e - clipDur
-                }
-            }
-            return bestStart.coerceAtLeast(0f)
+            val res = TimelineAndCameraMath.snapMoveClipStart(
+                rawStartSec = startProposal,
+                clipDurationSec = clipDur,
+                snapMode = _snapMode.value,
+                snapEdges = edges,
+                toleranceSec = tol,
+                gridSnapEnabled = _gridSnapEnabled.value
+            )
+            _snapGuideTimeSec.value = res.guideTimeSec
+            return res.valueSec
         }
 
         updateProject(recordUndo = false) { p ->
@@ -941,10 +1108,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun resizeClipLeft(id: String, rawNewStartSec: Float) {
+    fun resizeClipLeft(id: String, rawNewStartSec: Float, trackWidthPx: Float = 800f) {
         if (isLayerLocked(id)) return
+        _lastEditedClipId = id
         val proj = _project.value
-        val snapped = snapTime(rawNewStartSec, id, proj)
+        val snapped = snapTime(rawNewStartSec, id, proj, trackWidthPx)
         updateProject(recordUndo = false) { p ->
             val updated = p.copy(
                 videos = p.videos.map {
@@ -989,12 +1157,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Resizes the right handle of ANY clip — automatically expands project duration without ANY 600s cap!
+     * Resizes the right handle of ANY clip — automatically expands project duration without ANY cap!
      */
-    fun resizeClipRight(id: String, rawNewEndSec: Float) {
+    fun resizeClipRight(id: String, rawNewEndSec: Float, trackWidthPx: Float = 800f) {
         if (isLayerLocked(id)) return
+        _lastEditedClipId = id
         val proj = _project.value
-        val snapped = snapTime(rawNewEndSec, id, proj)
+        val snapped = snapTime(rawNewEndSec, id, proj, trackWidthPx)
         updateProject(recordUndo = false) { p ->
             var expandedDur = p.durationSec
             val updated = p.copy(
@@ -1224,14 +1393,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setCameraZoom(zoom: Float) {
-        updateProject(recordUndo = false) { it.copy(cameraZoom = zoom.coerceIn(0.6f, 2.5f)) }
+        updateProject(recordUndo = false) { it.copy(cameraZoom = zoom.coerceIn(0.4f, 4.0f)) }
+    }
+
+    fun setCameraView(zoom: Float, panX: Float, panY: Float) {
+        val z = zoom.coerceIn(0.4f, 4.0f)
+        val maxPan = (0.65f + (z - 1f).coerceAtLeast(0f) * 0.45f).coerceIn(0.65f, 1.8f)
+        updateProject(recordUndo = false) {
+            it.copy(
+                cameraZoom = z,
+                cameraPanX = panX.coerceIn(-maxPan, maxPan),
+                cameraPanY = panY.coerceIn(-maxPan, maxPan)
+            )
+        }
+    }
+
+    fun zoomCameraIn() {
+        val cur = _project.value
+        setCameraZoom((cur.cameraZoom * 1.2f).coerceIn(0.4f, 4.0f))
+    }
+
+    fun zoomCameraOut() {
+        val cur = _project.value
+        setCameraZoom((cur.cameraZoom / 1.2f).coerceIn(0.4f, 4.0f))
+    }
+
+    fun setCameraZoom100() {
+        updateProject(recordUndo = false) { it.copy(cameraZoom = 1.0f, cameraPanX = 0f, cameraPanY = 0f) }
+    }
+
+    fun fitCameraToScreen() {
+        updateProject(recordUndo = false) { it.copy(cameraZoom = 1.0f, cameraPanX = 0f, cameraPanY = 0f) }
     }
 
     fun panCamera(dxNorm: Float, dyNorm: Float) {
         updateProject(recordUndo = false) {
+            val maxPan = (0.65f + (it.cameraZoom - 1f).coerceAtLeast(0f) * 0.45f).coerceIn(0.65f, 1.8f)
             it.copy(
-                cameraPanX = (it.cameraPanX + dxNorm).coerceIn(-0.6f, 0.6f),
-                cameraPanY = (it.cameraPanY + dyNorm).coerceIn(-0.6f, 0.6f)
+                cameraPanX = (it.cameraPanX + dxNorm).coerceIn(-maxPan, maxPan),
+                cameraPanY = (it.cameraPanY + dyNorm).coerceIn(-maxPan, maxPan)
             )
         }
     }
@@ -1549,7 +1749,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // ==================== UNIFIED HIT-TEST, DRAG, TRIM, DUPLICATE ====================
 
-    fun hitTestAndSelect(normX: Float, normY: Float) {
+    fun hitTestAtPoint(normX: Float, normY: Float): String? {
         val time = _playheadSec.value
         val proj = _project.value
 
@@ -1557,72 +1757,255 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val candidates = mutableListOf<Candidate>()
 
         proj.videos.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { vid ->
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
-                vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                vid.activityKeyframes, time, vid.rotationDeg
-            )
-            if (abs(normX - eval.x) < 0.25f * eval.scale && abs(normY - eval.y) < 0.25f * eval.scale) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, vid.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.15f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.15f) {
                 candidates.add(Candidate(vid.id, vid.zOrder))
             }
         }
         proj.spriteCharacters.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { sp ->
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
-                sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                sp.activityKeyframes, time
-            )
-            if (abs(normX - eval.x) < 0.14f * eval.scale && abs(normY - (eval.y - 0.06f)) < 0.22f * eval.scale) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, sp.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.25f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.15f) {
                 candidates.add(Candidate(sp.id, sp.zOrder))
             }
         }
         proj.characters.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { ch ->
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
-                ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                ch.activityKeyframes, time
-            )
-            if (abs(normX - eval.x) < 0.14f * eval.scale && abs(normY - (eval.y - 0.06f)) < 0.22f * eval.scale) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, ch.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.25f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.15f) {
                 candidates.add(Candidate(ch.id, ch.zOrder))
             }
         }
         proj.props.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { pr ->
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
-                pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                pr.activityKeyframes, time, pr.rotationDeg
-            )
-            if (abs(normX - eval.x) < 0.12f * eval.scale && abs(normY - eval.y) < 0.12f * eval.scale) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, pr.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.25f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.25f) {
                 candidates.add(Candidate(pr.id, pr.zOrder))
             }
         }
         proj.shapes.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { sh ->
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
-                sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                sh.activityKeyframes, time, sh.rotationDeg
-            )
-            if (abs(normX - eval.x) < 0.13f * eval.scale && abs(normY - eval.y) < 0.13f * eval.scale) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, sh.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.25f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.25f) {
                 candidates.add(Candidate(sh.id, sh.zOrder))
             }
         }
         proj.textOverlays.filter { it.isVisible && time in it.startTimeSec..it.endTimeSec }.forEach { tx ->
-            val txX = tx.posX ?: 0.5f
-            val txY = tx.posY ?: when (tx.trackType) {
-                TextTrackType.HEADLINE_BANNER -> 0.12f
-                TextTrackType.CENTER_CAPTION -> 0.50f
-                TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
-                TextTrackType.BOTTOM_WATERMARK -> 0.92f
-            }
-            if (abs(normX - txX) < 0.42f && abs(normY - txY) < 0.08f) {
+            val bounds = StudioStageRenderer.getSelectedObjectBounds(proj, tx.id, time)
+            if (bounds != null && abs(normX - bounds.centerXNorm) < bounds.halfWNorm * 1.15f && abs(normY - bounds.centerYNorm) < bounds.halfHNorm * 1.35f) {
                 candidates.add(Candidate(tx.id, 9999))
             }
         }
 
-        val best = candidates.maxByOrNull { it.z }
-        selectLayer(best?.id)
-        if (best != null && isLayerLocked(best.id, proj)) {
+        return candidates.maxByOrNull { it.z }?.id
+    }
+
+    fun hitTestAndSelect(normX: Float, normY: Float) {
+        val bestId = hitTestAtPoint(normX, normY)
+        selectLayer(bestId)
+        if (bestId != null && isLayerLocked(bestId)) {
             showToast("Selected locked layer (unlock to move)")
+        }
+    }
+
+    fun beginStageTransform() {
+        if (undoStack.size >= 40) undoStack.removeFirst()
+        undoStack.addLast(_project.value)
+        redoStack.clear()
+        _canUndo.value = true
+        _canRedo.value = false
+    }
+
+    fun scaleSelectedLayerTo(newScale: Float) {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) return
+        val clamped = newScale.coerceIn(0.25f, 4.0f)
+        val proj = _project.value
+        val t = _playheadSec.value
+        val rec = _isRecordingActivity.value
+
+        when {
+            proj.spriteCharacters.any { it.id == id } -> {
+                val sp = proj.spriteCharacters.first { it.id == id }
+                if (rec || sp.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
+                        sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
+                        sp.activityKeyframes, t, sp.rotationDeg
+                    )
+                    upsertSpriteKeyframe(
+                        id,
+                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped, eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                    )
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(spriteCharacters = p.spriteCharacters.map { if (it.id == id) it.copy(scale = clamped) else it })
+                    }
+                }
+            }
+            proj.characters.any { it.id == id } -> {
+                val ch = proj.characters.first { it.id == id }
+                if (rec || ch.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
+                        ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
+                        ch.activityKeyframes, t, ch.rotationDeg
+                    )
+                    upsertCharacterKeyframe(
+                        id,
+                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped, eval.pose, ch.emotion, isSpeaking = eval.isSpeaking)
+                    )
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(characters = p.characters.map { if (it.id == id) it.copy(scale = clamped) else it })
+                    }
+                }
+            }
+            proj.videos.any { it.id == id } -> {
+                val vid = proj.videos.first { it.id == id }
+                if (rec || vid.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                        vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                        vid.activityKeyframes, t, vid.rotationDeg
+                    )
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(videos = p.videos.map { if (it.id == id) it.copy(scale = clamped) else it })
+                    }
+                }
+            }
+            proj.props.any { it.id == id } -> {
+                val pr = proj.props.first { it.id == id }
+                if (rec || pr.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                        pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
+                        pr.activityKeyframes, t, pr.rotationDeg
+                    )
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(props = p.props.map { if (it.id == id) it.copy(scale = clamped) else it })
+                    }
+                }
+            }
+            proj.shapes.any { it.id == id } -> {
+                val sh = proj.shapes.first { it.id == id }
+                if (rec || sh.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
+                        sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
+                        sh.activityKeyframes, t, sh.rotationDeg
+                    )
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(scale = clamped) else it })
+                    }
+                }
+            }
+            proj.textOverlays.any { it.id == id } -> {
+                updateProject(recordUndo = false) { p ->
+                    p.copy(textOverlays = p.textOverlays.map { if (it.id == id) it.copy(scale = clamped) else it })
+                }
+            }
+        }
+    }
+
+    fun rotateSelectedLayerTo(newRotDeg: Float) {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) return
+        val normalizedDeg = ((newRotDeg % 360f) + 360f) % 360f
+        val signedDeg = if (normalizedDeg > 180f) normalizedDeg - 360f else normalizedDeg
+        val proj = _project.value
+        val t = _playheadSec.value
+        val rec = _isRecordingActivity.value
+
+        when {
+            proj.spriteCharacters.any { it.id == id } -> {
+                val sp = proj.spriteCharacters.first { it.id == id }
+                if (rec || sp.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
+                        sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
+                        sp.activityKeyframes, t, sp.rotationDeg
+                    )
+                    upsertSpriteKeyframe(
+                        id,
+                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped, eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                    )
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(spriteCharacters = p.spriteCharacters.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                    }
+                }
+            }
+            proj.characters.any { it.id == id } -> {
+                val ch = proj.characters.first { it.id == id }
+                if (rec || ch.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
+                        ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
+                        ch.activityKeyframes, t, ch.rotationDeg
+                    )
+                    upsertCharacterKeyframe(
+                        id,
+                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped, eval.pose, ch.emotion, isSpeaking = eval.isSpeaking)
+                    )
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(characters = p.characters.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                    }
+                }
+            }
+            proj.videos.any { it.id == id } -> {
+                val vid = proj.videos.first { it.id == id }
+                if (rec || vid.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                        vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                        vid.activityKeyframes, t, vid.rotationDeg
+                    )
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(videos = p.videos.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                    }
+                }
+            }
+            proj.props.any { it.id == id } -> {
+                val pr = proj.props.first { it.id == id }
+                if (rec || pr.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                        pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
+                        pr.activityKeyframes, t, pr.rotationDeg
+                    )
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(props = p.props.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                    }
+                }
+            }
+            proj.shapes.any { it.id == id } -> {
+                val sh = proj.shapes.first { it.id == id }
+                if (rec || sh.activityKeyframes.isNotEmpty()) {
+                    val eval = ChromaToonsSpriteRig.evaluateActivity(
+                        sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
+                        sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
+                        sh.activityKeyframes, t, sh.rotationDeg
+                    )
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                } else {
+                    updateProject(recordUndo = false) { p ->
+                        p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                    }
+                }
+            }
+            proj.textOverlays.any { it.id == id } -> {
+                updateProject(recordUndo = false) { p ->
+                    p.copy(textOverlays = p.textOverlays.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
+                }
+            }
         }
     }
 
@@ -1979,7 +2362,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 characters = p.characters.filterNot { it.id == id },
                 shapes = p.shapes.filterNot { it.id == id },
                 props = p.props.filterNot { it.id == id },
-                sceneKeyframes = if (p.sceneKeyframes.size > 1) p.sceneKeyframes.filterNot { it.id == id } else p.sceneKeyframes,
+                sceneKeyframes = p.sceneKeyframes.filterNot { it.id == id },
                 textOverlays = p.textOverlays.filterNot { it.id == id },
                 audioTracks = p.audioTracks.filterNot { it.id == id }
             )
@@ -2122,8 +2505,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         updateProject { proj ->
-            if (proj.sceneKeyframes.size <= 1) proj
-            else proj.copy(sceneKeyframes = proj.sceneKeyframes.filterNot { it.id == id })
+            proj.copy(sceneKeyframes = proj.sceneKeyframes.filterNot { it.id == id })
         }
         if (_selectedLayerId.value == id) selectLayer(null)
     }
@@ -2815,10 +3197,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun replaceAudioTrackByRole(newTrack: AudioTrackItem) {
         updateProject { proj ->
-            val filtered = proj.audioTracks.filter { it.isBgm != newTrack.isBgm }
-            val endAt = newTrack.startTimeSec + newTrack.durationSec
+            val lastSameEnd = proj.audioTracks
+                .filter { it.isBgm == newTrack.isBgm }
+                .maxOfOrNull { it.startTimeSec + it.durationSec }
+            val adjusted = if (lastSameEnd != null && proj.audioTracks.any {
+                    it.isBgm == newTrack.isBgm && newTrack.startTimeSec < it.startTimeSec + it.durationSec &&
+                        newTrack.startTimeSec + newTrack.durationSec > it.startTimeSec
+                }
+            ) {
+                newTrack.copy(startTimeSec = lastSameEnd)
+            } else {
+                newTrack
+            }
+            val endAt = adjusted.startTimeSec + adjusted.durationSec
             val next = proj.copy(
-                audioTracks = filtered + newTrack,
+                audioTracks = (proj.audioTracks + adjusted).sortedBy { it.startTimeSec },
                 durationSec = maxOf(proj.durationSec, endAt)
             )
             viewModelScope.launch { rebuildAudioEnvelope(next) }
@@ -3078,17 +3471,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             bgPreset = bgPreset,
             chromaKeyEnabled = bgMode == BackgroundMode.CHROMA_GREEN,
             durationSec = 15f,
-            sceneKeyframes = listOf(
-                SceneKeyframe(
-                    id = "scene_0",
-                    timestampSec = 0f,
-                    durationSec = 15f,
-                    backgroundMode = bgMode,
-                    vectorSceneId = category.defaultSceneId,
-                    solidColorHex = bgPreset.colorHex,
-                    label = if (bgMode == BackgroundMode.VECTOR_SCENE) category.label else bgPreset.label
-                )
-            )
+            sceneKeyframes = emptyList()
         )
         _project.value = fresh
         _playheadSec.value = 0f
@@ -3123,10 +3506,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _canRedo.value = false
         _project.value = proj
         _playheadSec.value = 0f
-        val firstId = proj.spriteCharacters.firstOrNull()?.id
-            ?: proj.characters.firstOrNull()?.id
-            ?: proj.shapes.firstOrNull()?.id
-        selectLayer(firstId)
+        selectLayer(null)
         viewModelScope.launch { rebuildAudioEnvelope(proj) }
         closeSheet()
         _showHomeScreen.value = false
@@ -3153,54 +3533,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             category = ProjectCategory.REELS_SHORTS,
             aspectRatio = AspectRatioMode.VERTICAL_9_16,
             fps = 30,
-            bgPreset = StageBgPreset.VECTOR_SCENE,
+            bgPreset = StageBgPreset.DARK_VOID,
             durationSec = 15f,
-            spriteCharacters = listOf(
-                SpriteCharacterLayer(
-                    id = "sprite_queen_1",
-                    name = "Rani (Chroma Sheet)",
-                    spriteSheetPath = ChromaToonsSpriteRig.BUNDLED_SAMPLE_QUEEN,
-                    startTimeSec = 0f,
-                    endTimeSec = 15f,
-                    startX = 0.62f,
-                    startY = 0.66f,
-                    endX = 0.62f,
-                    endY = 0.66f,
-                    scale = 1.05f,
-                    zOrder = 3,
-                    pose = CharacterPose.TALK,
-                    handPose = ChromaHandPose.NEUTRAL,
-                    isSpeaking = true
-                )
-            ),
-            characters = listOf(
-                CharacterLayer(
-                    id = "char_starter_1",
-                    templateId = "kisan_pagdi",
-                    name = "Pagdi Farmer",
-                    startTimeSec = 0f,
-                    endTimeSec = 15f,
-                    startX = 0.30f,
-                    startY = 0.66f,
-                    endX = 0.30f,
-                    endY = 0.66f,
-                    scale = 1.0f,
-                    zOrder = 2,
-                    emotion = CharacterEmotion.HAPPY,
-                    isSpeaking = false
-                )
-            ),
-            sceneKeyframes = listOf(
-                SceneKeyframe(
-                    id = "scene_0",
-                    timestampSec = 0f,
-                    durationSec = 15f,
-                    backgroundMode = BackgroundMode.VECTOR_SCENE,
-                    vectorSceneId = "royal_darbar",
-                    label = "Royal Darbar"
-                )
-            ),
-            scriptText = "नमस्ते! मैं क्रोमा टून्स स्टाइल में बोल सकती हूँ और चल सकती हूँ।"
+            spriteCharacters = emptyList(),
+            characters = emptyList(),
+            shapes = emptyList(),
+            props = emptyList(),
+            videos = emptyList(),
+            sceneKeyframes = emptyList(),
+            textOverlays = emptyList(),
+            audioTracks = emptyList(),
+            scriptText = ""
         )
     }
 }

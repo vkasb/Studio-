@@ -1,6 +1,5 @@
 package com.example.ui.studio
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -11,7 +10,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -80,13 +78,14 @@ internal fun TrackHeaderPill(
     onToggleVisibility: () -> Unit,
     onToggleLock: () -> Unit,
     onBadgeClick: () -> Unit,
+    onAddClick: (() -> Unit)? = null,
     testTagPrefix: String
 ) {
     Surface(
         color = Color(0xFF212434),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
-            .width(96.dp)
+            .width(104.dp)
             .fillMaxHeight()
     ) {
         Row(
@@ -99,32 +98,32 @@ internal fun TrackHeaderPill(
             IconButton(
                 onClick = onToggleVisibility,
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(23.dp)
                     .testTag("${testTagPrefix}_vis")
             ) {
                 Icon(
                     imageVector = if (isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                     contentDescription = "Toggle Visibility",
                     tint = if (isVisible) Color.White else TextMuted,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
             IconButton(
                 onClick = onToggleLock,
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(23.dp)
                     .testTag("${testTagPrefix}_lock")
             ) {
                 Icon(
                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = if (isLocked) "Unlock Layer" else "Lock Layer",
                     tint = if (isLocked) AmberTertiary else TextMuted,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(21.dp)
                     .clip(CircleShape)
                     .background(badgeColor.copy(alpha = 0.92f))
                     .clickable(onClick = onBadgeClick),
@@ -134,8 +133,26 @@ internal fun TrackHeaderPill(
                     imageVector = icon,
                     contentDescription = null,
                     tint = Color(0xFF0E121B),
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.dp)
                 )
+            }
+            if (onAddClick != null) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2E3552))
+                        .clickable(onClick = onAddClick)
+                        .testTag("${testTagPrefix}_add_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add to Layer",
+                        tint = badgeColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
     }
@@ -160,11 +177,11 @@ internal fun DraggableClipSpan(
     onSelect: () -> Unit,
     onDoubleTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
-    onDragStart: () -> Unit = {},
+    onDragStart: (String) -> Unit = {},
     onDragEnd: () -> Unit = {},
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit
 ) {
     val dur = projectDuration.coerceAtLeast(1f)
     val density = LocalDensity.current
@@ -173,17 +190,21 @@ internal fun DraggableClipSpan(
     val curStart by rememberUpdatedState(startSec)
     val curEnd by rememberUpdatedState(endSec)
     val curDur by rememberUpdatedState(dur)
+    val curTrackWidthPx by rememberUpdatedState(trackWidthPx)
     val curLocked by rememberUpdatedState(isLocked)
     val curOnSelect by rememberUpdatedState(onSelect)
     val curOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val curOnLongPress by rememberUpdatedState(onLongPress)
     val curOnDragStart by rememberUpdatedState(onDragStart)
     val curOnDragEnd by rememberUpdatedState(onDragEnd)
+    val curOnMoveClip by rememberUpdatedState(onMoveClip)
+    val curOnResizeLeft by rememberUpdatedState(onResizeLeft)
+    val curOnResizeRight by rememberUpdatedState(onResizeRight)
 
-    val startFrac = (startSec / dur).coerceIn(0f, 0.98f)
-    val endFrac = (endSec / dur).coerceIn(startFrac + 0.015f, 1.0f)
+    val startFrac = (startSec / dur).coerceIn(0f, 0.99f)
+    val endFrac = (endSec / dur).coerceIn(startFrac + 0.008f, 1.0f)
     val barLeft = maxTrackWidth * startFrac
-    val barWidth = (maxTrackWidth * (endFrac - startFrac)).coerceAtLeast(46.dp)
+    val barWidth = (maxTrackWidth * (endFrac - startFrac)).coerceAtLeast(40.dp)
 
     Box(
         modifier = Modifier
@@ -210,13 +231,13 @@ internal fun DraggableClipSpan(
                     }
                 )
             }
-            .pointerInput(clipId, trackWidthPx) {
+            .pointerInput(clipId) {
                 var dragStartSec = 0f
                 var cumDx = 0f
                 detectHorizontalDragGestures(
                     onDragStart = {
                         curOnSelect()
-                        curOnDragStart()
+                        curOnDragStart(clipId)
                         dragStartSec = curStart
                         cumDx = 0f
                     },
@@ -224,8 +245,8 @@ internal fun DraggableClipSpan(
                         change.consume()
                         if (!curLocked) {
                             cumDx += dragAmount
-                            val deltaSec = (cumDx / trackWidthPx) * curDur
-                            onMoveClip(clipId, (dragStartSec + deltaSec).coerceAtLeast(0f))
+                            val deltaSec = (cumDx / curTrackWidthPx) * curDur
+                            curOnMoveClip(clipId, (dragStartSec + deltaSec).coerceAtLeast(0f), curTrackWidthPx)
                         }
                     },
                     onDragEnd = { curOnDragEnd() },
@@ -285,7 +306,7 @@ internal fun DraggableClipSpan(
             }
         }
 
-        // Keyframe diamonds / dots
+        // Keyframe dots
         keyframeTimes.forEach { kt ->
             val rel = ((kt - startSec) / (endSec - startSec).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
             Box(
@@ -299,7 +320,7 @@ internal fun DraggableClipSpan(
             )
         }
 
-        // Left trim handle
+        // Left & right trim handles
         if (!isLocked) {
             Box(
                 modifier = Modifier
@@ -307,21 +328,21 @@ internal fun DraggableClipSpan(
                     .width(13.dp)
                     .fillMaxHeight()
                     .background(if (isSelected) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.30f))
-                    .pointerInput(clipId, trackWidthPx, "left") {
+                    .pointerInput(clipId, "left") {
                         var originStart = 0f
                         var cumDx = 0f
                         detectHorizontalDragGestures(
                             onDragStart = {
                                 curOnSelect()
-                                curOnDragStart()
+                                curOnDragStart(clipId)
                                 originStart = curStart
                                 cumDx = 0f
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
                                 cumDx += dragAmount
-                                val deltaSec = (cumDx / trackWidthPx) * curDur
-                                onResizeLeft(clipId, (originStart + deltaSec).coerceAtLeast(0f))
+                                val deltaSec = (cumDx / curTrackWidthPx) * curDur
+                                curOnResizeLeft(clipId, (originStart + deltaSec).coerceAtLeast(0f), curTrackWidthPx)
                             },
                             onDragEnd = { curOnDragEnd() },
                             onDragCancel = { curOnDragEnd() }
@@ -337,28 +358,31 @@ internal fun DraggableClipSpan(
                 )
             }
 
-            // Right trim handle
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .width(13.dp)
                     .fillMaxHeight()
                     .background(if (isSelected) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.30f))
-                    .pointerInput(clipId, trackWidthPx, "right") {
+                    .pointerInput(clipId, "right") {
                         var originEnd = 0f
                         var cumDx = 0f
                         detectHorizontalDragGestures(
                             onDragStart = {
                                 curOnSelect()
-                                curOnDragStart()
+                                curOnDragStart(clipId)
                                 originEnd = curEnd
                                 cumDx = 0f
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
                                 cumDx += dragAmount
-                                val deltaSec = (cumDx / trackWidthPx) * curDur
-                                onResizeRight(clipId, (originEnd + deltaSec).coerceAtLeast(curStart + 0.4f))
+                                val deltaSec = (cumDx / curTrackWidthPx) * curDur
+                                curOnResizeRight(
+                                    clipId,
+                                    (originEnd + deltaSec).coerceAtLeast(curStart + 0.4f),
+                                    curTrackWidthPx
+                                )
                             },
                             onDragEnd = { curOnDragEnd() },
                             onDragCancel = { curOnDragEnd() }
@@ -389,12 +413,12 @@ internal fun BackgroundTrackTimelineRow(
     onDoubleTapClip: (String) -> Unit,
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit,
-    onOpenScenePicker: () -> Unit
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddBackground: () -> Unit
 ) {
     val activeRef = scenes.firstOrNull { it.id == selectedLayerId } ?: scenes.firstOrNull()
     Row(
@@ -411,7 +435,8 @@ internal fun BackgroundTrackTimelineRow(
             icon = Icons.Default.Image,
             onToggleVisibility = { activeRef?.let { onToggleVisibility(it.id) } },
             onToggleLock = { activeRef?.let { onToggleLock(it.id) } },
-            onBadgeClick = onOpenScenePicker,
+            onBadgeClick = { activeRef?.let { onSelectClip(it.id) } ?: onAddBackground() },
+            onAddClick = onAddBackground,
             testTagPrefix = "bg_track"
         )
         Spacer(Modifier.width(8.dp))
@@ -470,20 +495,6 @@ internal fun BackgroundTrackTimelineRow(
                     )
                 }
             }
-            // Quick '+' Scene Insert pill pinned to right of scroll lane end
-            Surface(
-                color = Color(0xFF5A42F5),
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(28.dp)
-                    .clickable(onClick = onOpenScenePicker)
-                    .testTag("timeline_add_bg_btn")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Add, contentDescription = "Add Background Clip", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-            }
         }
     }
 }
@@ -500,11 +511,12 @@ internal fun VideoTrackTimelineRow(
     onDoubleTap: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleLock: () -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddVideo: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -521,6 +533,7 @@ internal fun VideoTrackTimelineRow(
             onToggleVisibility = onToggleVisibility,
             onToggleLock = onToggleLock,
             onBadgeClick = onSelect,
+            onAddClick = onAddVideo,
             testTagPrefix = "video_${video.id}"
         )
         Spacer(Modifier.width(8.dp))
@@ -580,11 +593,12 @@ internal fun AudioTrackTimelineRow(
     onDoubleTap: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleLock: () -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddAudio: () -> Unit
 ) {
     val accent = if (track.isBgm) AmberTertiary else Color(0xFFFF3E7F)
     val endColor = if (track.isBgm) Color(0xFFCC7A18) else Color(0xFFCC2862)
@@ -619,6 +633,7 @@ internal fun AudioTrackTimelineRow(
             onToggleVisibility = onToggleVisibility,
             onToggleLock = onToggleLock,
             onBadgeClick = onSelect,
+            onAddClick = onAddAudio,
             testTagPrefix = "audio_${track.id}"
         )
         Spacer(Modifier.width(8.dp))
@@ -679,11 +694,12 @@ internal fun TextTrackTimelineRow(
     onDoubleTap: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleLock: () -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
-    onMoveClip: (String, Float) -> Unit,
-    onResizeLeft: (String, Float) -> Unit,
-    onResizeRight: (String, Float) -> Unit
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddText: () -> Unit
 ) {
     val baseColor = if (item.isAutoCaption) Color(0xFF257AFD) else Color(0xFFECA118)
     val endColor = if (item.isAutoCaption) Color(0xFF1A58BA) else Color(0xFFB8780A)
@@ -702,6 +718,7 @@ internal fun TextTrackTimelineRow(
             onToggleVisibility = onToggleVisibility,
             onToggleLock = onToggleLock,
             onBadgeClick = onSelect,
+            onAddClick = onAddText,
             testTagPrefix = "text_${item.id}"
         )
         Spacer(Modifier.width(8.dp))

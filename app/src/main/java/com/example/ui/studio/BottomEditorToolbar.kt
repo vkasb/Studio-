@@ -292,7 +292,9 @@ fun BottomEditorToolbar(
     var selectedShapeColor by remember { mutableLongStateOf(0xFF00E5FFL) }
 
     LaunchedEffect(selectedLayerId) {
-        activeTool = null
+        if (requestedTool == null) {
+            activeTool = null
+        }
     }
 
     LaunchedEffect(requestedTool) {

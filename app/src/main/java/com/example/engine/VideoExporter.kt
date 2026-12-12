@@ -58,7 +58,13 @@ class VideoExporter(private val context: Context) {
             val fileName = "${safeTitle}_$timestamp.${format.extension}"
             val tempOut = File(exportDir, fileName)
 
-            val renderProject = project.copy(aspectRatio = exportAspect, fps = exportFps.coerceIn(12, 60))
+            val renderProject = project.copy(
+                aspectRatio = exportAspect,
+                fps = exportFps.coerceIn(12, 60),
+                cameraZoom = 1.0f,
+                cameraPanX = 0f,
+                cameraPanY = 0f
+            )
             val (targetW, targetH) = computeExportDimensions(exportAspect, exportResolution)
 
             when (format) {

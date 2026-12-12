@@ -58,6 +58,157 @@ object StudioStageRenderer {
         color = Color.WHITE
     }
 
+    data class StageObjectBounds(
+        val id: String,
+        val centerXNorm: Float,
+        val centerYNorm: Float,
+        val halfWNorm: Float,
+        val halfHNorm: Float,
+        val rotationDeg: Float,
+        val currentScale: Float,
+        val isLocked: Boolean
+    )
+
+    fun getSelectedObjectBounds(
+        project: StudioProject,
+        selectedLayerId: String?,
+        timeSec: Float,
+        animTimeSec: Float = timeSec
+    ): StageObjectBounds? {
+        val id = selectedLayerId ?: return null
+        val aspect = project.aspectRatio.widthPx.toFloat() / project.aspectRatio.heightPx.coerceAtLeast(1).toFloat()
+        val unitX = minOf(1f, 1f / aspect)
+        val unitY = minOf(aspect, 1f)
+
+        project.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
+            if (!sp.isVisible || timeSec < sp.startTimeSec || timeSec > sp.endTimeSec) return null
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
+                sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
+                sp.activityKeyframes, timeSec, sp.rotationDeg
+            )
+            val anim = VideoFrameExtractor.evaluateAnimation(sp.animation, animTimeSec - sp.startTimeSec)
+            val sc = eval.scale * anim.scaleMul * sp.rigProportionScale
+            return StageObjectBounds(
+                id = sp.id,
+                centerXNorm = eval.x + anim.offsetXNorm,
+                centerYNorm = eval.y + anim.offsetYNorm - (21.5f / 460f) * sc * unitY,
+                halfWNorm = (76f / 460f) * sc * unitX,
+                halfHNorm = (133.5f / 460f) * sc * unitY,
+                rotationDeg = eval.rotationDeg,
+                currentScale = eval.scale,
+                isLocked = sp.isLocked
+            )
+        }
+
+        project.characters.firstOrNull { it.id == id }?.let { ch ->
+            if (!ch.isVisible || timeSec < ch.startTimeSec || timeSec > ch.endTimeSec) return null
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
+                ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
+                ch.activityKeyframes, timeSec, ch.rotationDeg
+            )
+            val anim = VideoFrameExtractor.evaluateAnimation(ch.animation, animTimeSec - ch.startTimeSec)
+            val sc = eval.scale * anim.scaleMul
+            return StageObjectBounds(
+                id = ch.id,
+                centerXNorm = eval.x + anim.offsetXNorm,
+                centerYNorm = eval.y + anim.offsetYNorm - (10f / 480f) * sc * unitY,
+                halfWNorm = (62f / 480f) * sc * unitX,
+                halfHNorm = (115f / 480f) * sc * unitY,
+                rotationDeg = eval.rotationDeg,
+                currentScale = eval.scale,
+                isLocked = ch.isLocked
+            )
+        }
+
+        project.videos.firstOrNull { it.id == id }?.let { vid ->
+            if (!vid.isVisible || timeSec < vid.startTimeSec || timeSec > vid.endTimeSec) return null
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
+                vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
+                vid.activityKeyframes, timeSec, vid.rotationDeg
+            )
+            val anim = VideoFrameExtractor.evaluateAnimation(vid.animation, animTimeSec - vid.startTimeSec)
+            val sc = eval.scale * anim.scaleMul
+            return StageObjectBounds(
+                id = vid.id,
+                centerXNorm = eval.x + anim.offsetXNorm,
+                centerYNorm = eval.y + anim.offsetYNorm,
+                halfWNorm = 0.32f * sc * unitX,
+                halfHNorm = 0.28f * sc * unitY,
+                rotationDeg = eval.rotationDeg,
+                currentScale = eval.scale,
+                isLocked = vid.isLocked
+            )
+        }
+
+        project.props.firstOrNull { it.id == id }?.let { pr ->
+            if (!pr.isVisible || timeSec < pr.startTimeSec || timeSec > pr.endTimeSec) return null
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
+                pr.activityKeyframes, timeSec, pr.rotationDeg
+            )
+            val anim = VideoFrameExtractor.evaluateAnimation(pr.animation, animTimeSec - pr.startTimeSec)
+            val sc = eval.scale * anim.scaleMul
+            return StageObjectBounds(
+                id = pr.id,
+                centerXNorm = eval.x + anim.offsetXNorm,
+                centerYNorm = eval.y + anim.offsetYNorm,
+                halfWNorm = 0.135f * sc * unitX,
+                halfHNorm = 0.135f * sc * unitY,
+                rotationDeg = eval.rotationDeg,
+                currentScale = eval.scale,
+                isLocked = pr.isLocked
+            )
+        }
+
+        project.shapes.firstOrNull { it.id == id }?.let { sh ->
+            if (!sh.isVisible || timeSec < sh.startTimeSec || timeSec > sh.endTimeSec) return null
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
+                sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
+                sh.activityKeyframes, timeSec, sh.rotationDeg
+            )
+            val anim = VideoFrameExtractor.evaluateAnimation(sh.animation, animTimeSec - sh.startTimeSec)
+            val sc = eval.scale * anim.scaleMul
+            return StageObjectBounds(
+                id = sh.id,
+                centerXNorm = eval.x + anim.offsetXNorm,
+                centerYNorm = eval.y + anim.offsetYNorm,
+                halfWNorm = 0.138f * sc * unitX,
+                halfHNorm = 0.138f * sc * unitY,
+                rotationDeg = eval.rotationDeg,
+                currentScale = eval.scale,
+                isLocked = sh.isLocked
+            )
+        }
+
+        project.textOverlays.firstOrNull { it.id == id }?.let { tx ->
+            if (!tx.isVisible || timeSec < tx.startTimeSec || timeSec > tx.endTimeSec) return null
+            val anim = VideoFrameExtractor.evaluateAnimation(tx.animation, animTimeSec - tx.startTimeSec)
+            val defY = when (tx.trackType) {
+                com.example.model.TextTrackType.HEADLINE_BANNER -> 0.12f
+                com.example.model.TextTrackType.CENTER_CAPTION -> 0.50f
+                com.example.model.TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
+                com.example.model.TextTrackType.BOTTOM_WATERMARK -> 0.92f
+            }
+            return StageObjectBounds(
+                id = tx.id,
+                centerXNorm = (tx.posX ?: 0.5f) + anim.offsetXNorm,
+                centerYNorm = (tx.posY ?: defY) + anim.offsetYNorm,
+                halfWNorm = (0.36f * tx.scale * anim.scaleMul).coerceIn(0.14f, 0.48f),
+                halfHNorm = (0.068f * tx.scale * anim.scaleMul).coerceIn(0.04f, 0.28f),
+                rotationDeg = tx.rotationDeg,
+                currentScale = tx.scale,
+                isLocked = tx.isLocked
+            )
+        }
+
+        return null
+    }
+
     fun renderFrame(
         canvas: Canvas,
         project: StudioProject,
@@ -71,18 +222,21 @@ object StudioStageRenderer {
         selectedPropId: String? = null,
         showSelectionOverlay: Boolean = false,
         animTimeSec: Float = timeSec,
-        exactForExport: Boolean = false
+        exactForExport: Boolean = false,
+        applyPreviewCamera: Boolean = true
     ) {
         val activeSelId = selectedLayerId ?: selectedCharacterId ?: selectedPropId
 
         canvas.save()
         canvas.clipRect(0f, 0f, width, height)
 
-        // Apply Camera Zoom & Pan around stage center
-        val zoom = project.cameraZoom.coerceIn(0.6f, 2.5f)
-        canvas.translate(width / 2f + project.cameraPanX * width, height / 2f + project.cameraPanY * height)
-        canvas.scale(zoom, zoom)
-        canvas.translate(-width / 2f, -height / 2f)
+        // Apply Camera Preview Zoom & Pan ONLY in Editing Preview View — NEVER on final export
+        if (applyPreviewCamera && !exactForExport) {
+            val zoom = project.cameraZoom.coerceIn(0.4f, 4.0f)
+            canvas.translate(width / 2f + project.cameraPanX * width, height / 2f + project.cameraPanY * height)
+            canvas.scale(zoom, zoom)
+            canvas.translate(-width / 2f, -height / 2f)
+        }
 
         // 1. Active Scene Keyframe at timeSec (respecting clip durationSec range)
         val activeScene: SceneKeyframe? = project.sceneKeyframes
@@ -99,7 +253,8 @@ object StudioStageRenderer {
             height = height,
             chromaKeyEnabled = project.chromaKeyEnabled,
             activeScene = activeScene,
-            timeSec = animTimeSec
+            timeSec = animTimeSec,
+            fallbackBgPreset = project.bgPreset
         )
 
         // 2. Z-Sorted Videos, Shapes, Vector Characters, Chroma Toons Sprite Characters & Props
@@ -177,9 +332,7 @@ object StudioStageRenderer {
             }
         }
 
-        canvas.restore()
-
-        // 3. Text Overlays in screen space
+        // 3. Text Overlays in stage coordinate space (so editing zoom scales text too, while export stays 1x)
         for (overlay in project.textOverlays) {
             if (overlay.isVisible) {
                 VectorSceneRenderer.renderTextOverlay(
@@ -193,6 +346,8 @@ object StudioStageRenderer {
                 )
             }
         }
+
+        canvas.restore()
     }
 
     private fun renderVideoLayer(

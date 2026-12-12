@@ -553,6 +553,23 @@ enum class ExportFormat(
     )
 }
 
+enum class TimelineSnapMode(val label: String) {
+    FREE("FREE"),
+    SNAP("SNAP"),
+    AUTO_ARRANGE("AUTO ARRANGE")
+}
+
+enum class TimelineLayerType(val label: String) {
+    BACKGROUND("Background"),
+    VIDEO("Video"),
+    AUDIO("Audio"),
+    TEXT("Text"),
+    CHROMA_CHARACTER("Chroma"),
+    CHARACTER("Character"),
+    IMAGE_PROP("Image"),
+    SHAPE("Shape")
+}
+
 @JsonClass(generateAdapter = true)
 data class StudioProject(
     val id: String,
@@ -571,7 +588,7 @@ data class StudioProject(
     val shapes: List<ShapeLayer> = emptyList(),
     val props: List<PropLayer> = emptyList(),
     val videos: List<VideoLayer> = emptyList(),
-    val sceneKeyframes: List<SceneKeyframe> = listOf(SceneKeyframe(id = "scene_0", timestampSec = 0f, durationSec = 15f)),
+    val sceneKeyframes: List<SceneKeyframe> = emptyList(),
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val audioTracks: List<AudioTrackItem> = emptyList(),
     val scriptText: String = "",

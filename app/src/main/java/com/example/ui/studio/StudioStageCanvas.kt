@@ -10,9 +10,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,13 +30,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,21 +52,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.engine.StudioStageRenderer
+import com.example.engine.TimelineAndCameraMath
 import com.example.model.StudioProject
+import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanSecondary
@@ -68,6 +84,21 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextSecondary
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private enum class StageGestureMode {
+    TAP_MAYBE,
+    PINCH_ZOOM,
+    MOVE_OBJECT,
+    RESIZE_OBJECT,
+    ROTATE_OBJECT,
+    CAMERA_PAN
+}
 
 @Composable
 fun StudioStageCanvas(
@@ -77,17 +108,47 @@ fun StudioStageCanvas(
     audioAmplitude: Float,
     selectedLayerId: String?,
     isRecordingActivity: Boolean,
+    hitTestAtPoint: (Float, Float) -> String?,
     onTapStage: (Float, Float) -> Unit,
+    onBeginStageTransform: () -> Unit,
     onDragLayer: (Float, Float) -> Unit,
+    onScaleLayer: (Float) -> Unit,
+    onRotateLayer: (Float) -> Unit,
     onCameraZoomChange: (Float) -> Unit,
     onCameraPan: (Float, Float) -> Unit,
+    onCameraPinchPan: (Float, Float, Float) -> Unit,
+    onCameraZoomIn: () -> Unit,
+    onCameraZoomOut: () -> Unit,
+    onCameraZoom100: () -> Unit,
+    onCameraFit: () -> Unit,
     onResetCamera: () -> Unit,
     onToggleAspectRatio: () -> Unit,
     onToggleChromaKey: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     var showCameraControls by remember { mutableStateOf(false) }
+
+    val selectedBounds = remember(project, selectedLayerId, playheadSec, animTimeSec) {
+        StudioStageRenderer.getSelectedObjectBounds(project, selectedLayerId, playheadSec, animTimeSec)
+    }
+
+    val curProject by rememberUpdatedState(project)
+    val curSelectedLayerId by rememberUpdatedState(selectedLayerId)
+    val curSelectedBounds by rememberUpdatedState(selectedBounds)
+    val curHitTestAtPoint by rememberUpdatedState(hitTestAtPoint)
+    val curOnTapStage by rememberUpdatedState(onTapStage)
+    val curOnBeginTransform by rememberUpdatedState(onBeginStageTransform)
+    val curOnDragLayer by rememberUpdatedState(onDragLayer)
+    val curOnScaleLayer by rememberUpdatedState(onScaleLayer)
+    val curOnRotateLayer by rememberUpdatedState(onRotateLayer)
+    val curOnCameraPan by rememberUpdatedState(onCameraPan)
+    val curOnCameraPinchPan by rememberUpdatedState(onCameraPinchPan)
+
+    val rotStemPx = with(density) { 26.dp.toPx() }
+    val cornerHitRadiusPx = with(density) { 26.dp.toPx() }
+    val rotHitRadiusPx = with(density) { 28.dp.toPx() }
 
     val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
     val recAlpha by pulseTransition.animateFloat(
@@ -103,132 +164,198 @@ fun StudioStageCanvas(
             .background(StudioVoid),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Slim Control Strip ABOVE the canvas so NO floating glass buttons block the video preview
+        // Slim Control Strip ABOVE the canvas (Editing View camera controls + Aspect + Chroma)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF121420))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onToggleAspectRatio)
+                    .testTag("toggle_aspect_ratio_pill")
             ) {
-                Surface(
-                    color = Color(0xFF1D2234),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, StudioBorder),
-                    modifier = Modifier
-                        .clickable(onClick = onToggleAspectRatio)
-                        .testTag("toggle_aspect_ratio_pill")
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AspectRatio,
-                            contentDescription = "Aspect Ratio",
-                            tint = CyanSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = project.aspectRatio.shortLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.AspectRatio,
+                        contentDescription = "Aspect Ratio",
+                        tint = CyanSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = project.aspectRatio.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
+            }
 
+            Surface(
+                color = if (project.chromaKeyEnabled) EmeraldSuccess else Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (project.chromaKeyEnabled) Color.White else StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onToggleChromaKey)
+                    .testTag("toggle_chroma_key_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Layers,
+                        contentDescription = "Chroma Key Green Screen",
+                        tint = if (project.chromaKeyEnabled) Color.Black else EmeraldSuccess,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (project.chromaKeyEnabled) "Chroma ON" else "Chroma",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (project.chromaKeyEnabled) Color.Black else TextSecondary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (isRecordingActivity) {
                 Surface(
-                    color = if (project.chromaKeyEnabled) EmeraldSuccess else Color(0xFF1D2234),
+                    color = CrimsonError,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (project.chromaKeyEnabled) Color.White else StudioBorder),
-                    modifier = Modifier
-                        .clickable(onClick = onToggleChromaKey)
-                        .testTag("toggle_chroma_key_btn")
+                    modifier = Modifier.alpha(recAlpha)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Layers,
-                            contentDescription = "Chroma Key Green Screen",
-                            tint = if (project.chromaKeyEnabled) Color.Black else EmeraldSuccess,
-                            modifier = Modifier.size(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (project.chromaKeyEnabled) "Chroma ON" else "Chroma",
+                            text = "REC LIVE",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (project.chromaKeyEnabled) Color.Black else TextSecondary,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
                     }
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Editing Preview Camera Controls (- / 100% / + / Fit / Fine Slider)
+            Surface(
+                color = Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder)
             ) {
-                if (isRecordingActivity) {
-                    Surface(
-                        color = CrimsonError,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.alpha(recAlpha)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "REC LIVE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    color = if (showCameraControls) CoralPrimary else Color(0xFF1D2234),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, StudioBorder),
-                    modifier = Modifier
-                        .clickable { showCameraControls = !showCameraControls }
-                        .testTag("toggle_camera_controls_btn")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCameraZoomOut)
+                            .testTag("camera_zoom_out_btn"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ZoomIn,
-                            contentDescription = "Camera Zoom",
-                            tint = if (showCameraControls) Color.Black else Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = "${String.format("%.1fx", project.cameraZoom)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (showCameraControls) Color.Black else CyanSecondary
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = "Camera Zoom Out",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
                         )
                     }
+                    Text(
+                        text = "${(project.cameraZoom * 100f).roundToInt()}%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCameraZoom100)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("camera_zoom_100_btn")
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCameraZoomIn)
+                            .testTag("camera_zoom_in_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Camera Zoom In",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onCameraFit)
+                    .testTag("camera_fit_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FitScreen,
+                        contentDescription = "Fit Stage View",
+                        tint = EmeraldSuccess,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Fit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
+                    )
+                }
+            }
+
+            Surface(
+                color = if (showCameraControls) CoralPrimary else Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier
+                    .clickable { showCameraControls = !showCameraControls }
+                    .testTag("toggle_camera_controls_btn")
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Camera Zoom Slider",
+                        tint = if (showCameraControls) Color.Black else Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }
@@ -248,14 +375,14 @@ fun StudioStageCanvas(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Zoom ${String.format("%.2fx", project.cameraZoom)}",
+                        text = "Preview ${String.format("%.2fx", project.cameraZoom)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyanSecondary
                     )
                     Slider(
-                        value = project.cameraZoom,
+                        value = project.cameraZoom.coerceIn(0.4f, 4.0f),
                         onValueChange = onCameraZoomChange,
-                        valueRange = 0.6f..2.5f,
+                        valueRange = 0.4f..4.0f,
                         colors = SliderDefaults.colors(
                             thumbColor = EmeraldSuccess,
                             activeTrackColor = EmeraldSuccess
@@ -268,13 +395,13 @@ fun StudioStageCanvas(
                     )
                     IconButton(
                         onClick = onResetCamera,
-                        modifier = Modifier.size(36.dp).testTag("reset_camera_btn")
+                        modifier = Modifier.size(34.dp).testTag("reset_camera_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Default.CenterFocusStrong,
                             contentDescription = "Reset Camera",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -312,40 +439,179 @@ fun StudioStageCanvas(
                         },
                         shape = RoundedCornerShape(4.dp)
                     )
-                    .background(Color(0xFFE6E6E6))
+                    .background(Color(0xFF181C2B))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var mode = StageGestureMode.TAP_MAYBE
+                            val downPos = down.position
+
+                            var transformCenter = Offset.Zero
+                            var startDist = 1f
+                            var baseScale = 1f
+                            var startAngleRad = 0.0
+                            var baseRotationDeg = 0f
+
+                            fun computeHandles(bounds: StudioStageRenderer.StageObjectBounds, p: StudioProject): Pair<Offset, List<Offset>> {
+                                val (cx, cy) = TimelineAndCameraMath.stageNormToScreen(
+                                    bounds.centerXNorm, bounds.centerYNorm,
+                                    w, h, p.cameraZoom, p.cameraPanX, p.cameraPanY
+                                )
+                                val hw = (bounds.halfWNorm * w * p.cameraZoom).coerceAtLeast(18f)
+                                val hh = (bounds.halfHNorm * h * p.cameraZoom).coerceAtLeast(18f)
+                                val rad = bounds.rotationDeg * PI / 180.0
+                                val cosA = cos(rad).toFloat()
+                                val sinA = sin(rad).toFloat()
+                                fun localToScreen(lx: Float, ly: Float): Offset = Offset(
+                                    cx + lx * cosA - ly * sinA,
+                                    cy + lx * sinA + ly * cosA
+                                )
+                                val corners = listOf(
+                                    localToScreen(-hw, -hh),
+                                    localToScreen(hw, -hh),
+                                    localToScreen(hw, hh),
+                                    localToScreen(-hw, hh)
+                                )
+                                val rotKnob = localToScreen(0f, -hh - rotStemPx)
+                                return Offset(cx, cy) to (corners + rotKnob)
+                            }
+
+                            val initialBounds = curSelectedBounds
+                            if (currentEvent.changes.count { it.pressed } >= 2) {
+                                mode = StageGestureMode.PINCH_ZOOM
+                            } else if (initialBounds != null && !initialBounds.isLocked) {
+                                val (center, handles) = computeHandles(initialBounds, curProject)
+                                val rotKnob = handles.last()
+                                val corners = handles.take(4)
+                                when {
+                                    hypot(downPos.x - rotKnob.x, downPos.y - rotKnob.y) <= rotHitRadiusPx -> {
+                                        mode = StageGestureMode.ROTATE_OBJECT
+                                        transformCenter = center
+                                        startAngleRad = atan2((downPos.y - center.y).toDouble(), (downPos.x - center.x).toDouble())
+                                        baseRotationDeg = initialBounds.rotationDeg
+                                        curOnBeginTransform()
+                                        down.consume()
+                                    }
+                                    corners.any { c -> hypot(downPos.x - c.x, downPos.y - c.y) <= cornerHitRadiusPx } -> {
+                                        mode = StageGestureMode.RESIZE_OBJECT
+                                        transformCenter = center
+                                        startDist = hypot(downPos.x - center.x, downPos.y - center.y).coerceAtLeast(12f)
+                                        baseScale = initialBounds.currentScale
+                                        curOnBeginTransform()
+                                        down.consume()
+                                    }
+                                }
+                            }
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    if (mode == StageGestureMode.TAP_MAYBE) {
+                                        val p = curProject
+                                        val (nx, ny) = TimelineAndCameraMath.screenToStageNorm(
+                                            downPos.x, downPos.y, w, h, p.cameraZoom, p.cameraPanX, p.cameraPanY
+                                        )
+                                        curOnTapStage(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+                                    }
+                                    break
+                                }
+
+                                // 2+ fingers ALWAYS triggers Centroid Pinch Zoom + Camera Pan (never blocked by selected object!)
+                                if (pressed.size >= 2) {
+                                    mode = StageGestureMode.PINCH_ZOOM
+                                    val zoomChange = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val p = curProject
+                                    val cam = TimelineAndCameraMath.computeCameraPinchPan(
+                                        currentZoom = p.cameraZoom,
+                                        currentPanX = p.cameraPanX,
+                                        currentPanY = p.cameraPanY,
+                                        zoomChange = zoomChange,
+                                        panDeltaXPx = pan.x,
+                                        panDeltaYPx = pan.y,
+                                        centroidXPx = centroid.x,
+                                        centroidYPx = centroid.y,
+                                        stageWidthPx = w,
+                                        stageHeightPx = h
+                                    )
+                                    curOnCameraPinchPan(cam.zoom, cam.panX, cam.panY)
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+
+                                if (mode == StageGestureMode.PINCH_ZOOM) {
+                                    // Wait until second/last finger lifts cleanly
+                                    continue
+                                }
+
+                                val active = pressed.first()
+                                when (mode) {
+                                    StageGestureMode.TAP_MAYBE -> {
+                                        val distMoved = hypot(active.position.x - downPos.x, active.position.y - downPos.y)
+                                        if (distMoved >= viewConfiguration.touchSlop) {
+                                            val p = curProject
+                                            val (dnx, dny) = TimelineAndCameraMath.screenToStageNorm(
+                                                downPos.x, downPos.y, w, h, p.cameraZoom, p.cameraPanX, p.cameraPanY
+                                            )
+                                            val hitId = curHitTestAtPoint(dnx.coerceIn(0f, 1f), dny.coerceIn(0f, 1f))
+                                            val curSel = curSelectedLayerId
+                                            if (hitId != null && hitId != curSel) {
+                                                curOnTapStage(dnx.coerceIn(0f, 1f), dny.coerceIn(0f, 1f))
+                                            }
+                                            val hasMovableSelection = (curSel != null && curSelectedBounds?.isLocked != true) || hitId != null
+                                            if (hasMovableSelection) {
+                                                curOnBeginTransform()
+                                                mode = StageGestureMode.MOVE_OBJECT
+                                                val delta = active.positionChange()
+                                                curOnDragLayer(delta.x / (w * p.cameraZoom), delta.y / (h * p.cameraZoom))
+                                            } else {
+                                                mode = StageGestureMode.CAMERA_PAN
+                                                val delta = active.positionChange()
+                                                curOnCameraPan(delta.x / w, delta.y / h)
+                                            }
+                                            active.consume()
+                                        }
+                                    }
+                                    StageGestureMode.MOVE_OBJECT -> {
+                                        val delta = active.positionChange()
+                                        val p = curProject
+                                        curOnDragLayer(delta.x / (w * p.cameraZoom), delta.y / (h * p.cameraZoom))
+                                        active.consume()
+                                    }
+                                    StageGestureMode.CAMERA_PAN -> {
+                                        val delta = active.positionChange()
+                                        curOnCameraPan(delta.x / w, delta.y / h)
+                                        active.consume()
+                                    }
+                                    StageGestureMode.RESIZE_OBJECT -> {
+                                        val curDist = hypot(active.position.x - transformCenter.x, active.position.y - transformCenter.y)
+                                            .coerceAtLeast(8f)
+                                        val ratio = (curDist / startDist).coerceIn(0.15f, 6.0f)
+                                        curOnScaleLayer((baseScale * ratio).coerceIn(0.25f, 4.0f))
+                                        active.consume()
+                                    }
+                                    StageGestureMode.ROTATE_OBJECT -> {
+                                        val curAngleRad = atan2(
+                                            (active.position.y - transformCenter.y).toDouble(),
+                                            (active.position.x - transformCenter.x).toDouble()
+                                        )
+                                        val deltaDeg = ((curAngleRad - startAngleRad) * 180.0 / PI).toFloat()
+                                        curOnRotateLayer(baseRotationDeg + deltaDeg)
+                                        active.consume()
+                                    }
+                                    StageGestureMode.PINCH_ZOOM -> Unit
+                                }
+                            }
+                        }
+                    }
                     .testTag("studio_stage_canvas")
             ) {
-                val hasSelection = selectedLayerId != null
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(project.cameraZoom, project.cameraPanX, project.cameraPanY) {
-                            detectTapGestures { offset ->
-                                val nx = ((offset.x / size.width - 0.5f - project.cameraPanX) / project.cameraZoom + 0.5f)
-                                    .coerceIn(0f, 1f)
-                                val ny = ((offset.y / size.height - 0.5f - project.cameraPanY) / project.cameraZoom + 0.5f)
-                                    .coerceIn(0f, 1f)
-                                onTapStage(nx, ny)
-                            }
-                        }
-                        .pointerInput(hasSelection, project.cameraZoom) {
-                            if (hasSelection) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val dx = dragAmount.x / (size.width * project.cameraZoom)
-                                    val dy = dragAmount.y / (size.height * project.cameraZoom)
-                                    onDragLayer(dx, dy)
-                                }
-                            } else {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    if (zoom != 1f) {
-                                        onCameraZoomChange(project.cameraZoom * zoom)
-                                    }
-                                    onCameraPan(pan.x / size.width, pan.y / size.height)
-                                }
-                            }
-                        }
-                ) {
+                // Main Stage Canvas (renders layers + preview camera zoom/pan)
+                Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
                         StudioStageRenderer.renderFrame(
                             canvas = canvas.nativeCanvas,
@@ -356,9 +622,77 @@ fun StudioStageCanvas(
                             audioAmplitude = audioAmplitude,
                             context = context,
                             selectedLayerId = selectedLayerId,
-                            showSelectionOverlay = true,
-                            animTimeSec = animTimeSec
+                            showSelectionOverlay = false,
+                            animTimeSec = animTimeSec,
+                            applyPreviewCamera = true
                         )
+                    }
+                }
+
+                // Interactive Selection Overlay Canvas: Rotated Bounding Box, 4 Corner Resize Handles, Top Rotation Handle
+                val bounds = selectedBounds
+                if (bounds != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val (cx, cy) = TimelineAndCameraMath.stageNormToScreen(
+                            bounds.centerXNorm, bounds.centerYNorm,
+                            size.width, size.height,
+                            project.cameraZoom, project.cameraPanX, project.cameraPanY
+                        )
+                        val hw = (bounds.halfWNorm * size.width * project.cameraZoom).coerceAtLeast(18f)
+                        val hh = (bounds.halfHNorm * size.height * project.cameraZoom).coerceAtLeast(18f)
+                        val rad = bounds.rotationDeg * PI / 180.0
+                        val cosA = cos(rad).toFloat()
+                        val sinA = sin(rad).toFloat()
+                        fun pt(lx: Float, ly: Float) = Offset(
+                            cx + lx * cosA - ly * sinA,
+                            cy + lx * sinA + ly * cosA
+                        )
+
+                        val tl = pt(-hw, -hh)
+                        val tr = pt(hw, -hh)
+                        val br = pt(hw, hh)
+                        val bl = pt(-hw, hh)
+                        val borderPath = Path().apply {
+                            moveTo(tl.x, tl.y)
+                            lineTo(tr.x, tr.y)
+                            lineTo(br.x, br.y)
+                            lineTo(bl.x, bl.y)
+                            close()
+                        }
+
+                        val boxColor = if (bounds.isLocked) AmberTertiary else Color.White
+                        drawPath(
+                            path = borderPath,
+                            color = boxColor,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+
+                        if (!bounds.isLocked) {
+                            val topMid = pt(0f, -hh)
+                            val rotKnob = pt(0f, -hh - rotStemPx)
+                            drawLine(
+                                color = CyanSecondary,
+                                start = topMid,
+                                end = rotKnob,
+                                strokeWidth = 2.dp.toPx()
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 9.dp.toPx(),
+                                center = rotKnob
+                            )
+                            drawCircle(
+                                color = CyanSecondary,
+                                radius = 6.5.dp.toPx(),
+                                center = rotKnob
+                            )
+
+                            val cornerR = 6.5.dp.toPx()
+                            listOf(tl, tr, br, bl).forEach { corner ->
+                                drawCircle(color = CyanSecondary, radius = cornerR + 1.5.dp.toPx(), center = corner)
+                                drawCircle(color = Color.White, radius = cornerR, center = corner)
+                            }
+                        }
                     }
                 }
             }

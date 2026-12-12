@@ -22,13 +22,14 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept pre-installed Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Ensure debug.keystore exists for debugConfig signing
         run: |
@@ -45,21 +46,10 @@ jobs:
           fi
 
       - name: Run JVM unit tests
-        run: |
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest --no-daemon
-          else
-            gradle :app:testDebugUnitTest --tests com.example.ExampleUnitTest --no-daemon
-          fi
+        run: ./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest --no-daemon
 
       - name: Build Debug APK
-        run: |
-          if [ -f ./gradlew ]; then
-            ./gradlew :app:assembleDebug --no-daemon
-          else
-            gradle :app:assembleDebug --no-daemon
-          fi
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

@@ -1,0 +1,662 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.studio.AddLayerDrawerContent
+import com.example.ui.studio.ApiKeysHubSheetContent
+import com.example.ui.studio.AudioAndTtsSheetContent
+import com.example.ui.studio.CharacterLibrarySheetContent
+import com.example.ui.studio.LayerMotionInspectorDialog
+import com.example.ui.studio.MultiFormatExportSheetContent
+import com.example.ui.studio.NewProjectModalContent
+import com.example.ui.studio.OnlineMediaSearchSheetContent
+import com.example.ui.studio.ProjectsManagerSheetContent
+import com.example.ui.studio.ScenesAndPropsSheetContent
+import com.example.ui.studio.StudioStageCanvas
+import com.example.ui.studio.TextOverlaySheetContent
+import com.example.ui.studio.TimelineEditorPanel
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioVoid
+import com.example.ui.theme.VectorStudioTheme
+import com.example.engine.ChromaToonsSpriteRig
+import com.example.model.CharacterPose
+import com.example.model.ChromaHandPose
+import com.example.viewmodel.StudioSheetTab
+import com.example.viewmodel.StudioViewModel
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            VectorStudioTheme {
+                VectorStudioApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
+    val project by vm.project.collectAsStateWithLifecycle()
+    val canUndo by vm.canUndo.collectAsStateWithLifecycle()
+    val canRedo by vm.canRedo.collectAsStateWithLifecycle()
+    val playheadSec by vm.playheadSec.collectAsStateWithLifecycle()
+    val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val isRecordingActivity by vm.isRecordingActivity.collectAsStateWithLifecycle()
+    val selectedLayerId by vm.selectedLayerId.collectAsStateWithLifecycle()
+    val selectedLayerTool by vm.selectedLayerTool.collectAsStateWithLifecycle()
+    val keyframeTarget by vm.keyframeEditTarget.collectAsStateWithLifecycle()
+    val activeSheet by vm.activeSheet.collectAsStateWithLifecycle()
+    val audioAmplitude by vm.audioAmplitude.collectAsStateWithLifecycle()
+    val apiSettings by vm.apiSettings.collectAsStateWithLifecycle()
+    val ttsStatus by vm.audioEngine.ttsStatus.collectAsStateWithLifecycle()
+    val isSynthesizingTts by vm.isSynthesizingTts.collectAsStateWithLifecycle()
+    val apiTestStatus by vm.apiTestStatus.collectAsStateWithLifecycle()
+    val onlineImages by vm.onlineImages.collectAsStateWithLifecycle()
+    val onlineAudio by vm.onlineAudio.collectAsStateWithLifecycle()
+    val isSearchingOnline by vm.isSearchingOnline.collectAsStateWithLifecycle()
+    val downloadingId by vm.downloadingAssetId.collectAsStateWithLifecycle()
+    val previewingAudioUrl by vm.previewingAudioUrl.collectAsStateWithLifecycle()
+    val cachedAssets by vm.cachedAssets.collectAsStateWithLifecycle()
+    val savedProjects by vm.savedProjects.collectAsStateWithLifecycle()
+    val isExporting by vm.isExporting.collectAsStateWithLifecycle()
+    val exportProgress by vm.exportProgress.collectAsStateWithLifecycle()
+    val exportStatus by vm.exportStatus.collectAsStateWithLifecycle()
+    val lastExportResult by vm.lastExportResult.collectAsStateWithLifecycle()
+    val toastMsg by vm.toastMessage.collectAsStateWithLifecycle()
+
+    var showMotionInspectorDialog by remember { mutableStateOf(false) }
+    var previewAnimSec by remember { mutableFloatStateOf(0f) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val hasLivePosePreview = remember(project.spriteCharacters, project.characters, playheadSec) {
+        val staticPoses = setOf(
+            CharacterPose.STANDING,
+            CharacterPose.SEATED_PADMASANA,
+            CharacterPose.FALL,
+            CharacterPose.SLEEP
+        )
+        project.spriteCharacters.any { sp ->
+            if (!sp.isVisible) false
+            else {
+                val ev = ChromaToonsSpriteRig.evaluateActivity(
+                    sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
+                    sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking,
+                    sp.smoothMotion, sp.activityKeyframes, playheadSec
+                )
+                ev.isSpeaking || ev.pose !in staticPoses
+            }
+        } || project.characters.any { ch ->
+            if (!ch.isVisible) false
+            else {
+                val ev = ChromaToonsSpriteRig.evaluateActivity(
+                    ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
+                    ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking,
+                    ch.smoothMotion, ch.activityKeyframes, playheadSec
+                )
+                ev.isSpeaking || ev.pose !in staticPoses
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, hasLivePosePreview, playheadSec) {
+        if (isPlaying) {
+            previewAnimSec = playheadSec
+        } else if (hasLivePosePreview) {
+            var lastNanos = 0L
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                        previewAnimSec += dt
+                    }
+                    lastNanos = frameNanos
+                }
+            }
+        }
+    }
+    val effectiveAnimTimeSec = if (isPlaying) playheadSec else previewAnimSec
+
+    LaunchedEffect(toastMsg) {
+        if (!toastMsg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toastMsg!!)
+            vm.clearToast()
+        }
+    }
+
+    if (activeSheet != StudioSheetTab.NONE) {
+        BackHandler { vm.closeSheet() }
+    } else if (selectedLayerId != null) {
+        BackHandler { vm.selectLayer(null) }
+    }
+
+    val selectedSprite = remember(project.spriteCharacters, selectedLayerId) {
+        project.spriteCharacters.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedChar = remember(project.characters, selectedLayerId) {
+        project.characters.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedShape = remember(project.shapes, selectedLayerId) {
+        project.shapes.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedProp = remember(project.props, selectedLayerId) {
+        project.props.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedLayerName = selectedSprite?.name ?: selectedChar?.name ?: selectedShape?.name ?: selectedProp?.name
+
+    Scaffold(
+        containerColor = Color(0xFF141622),
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color(0xFF141622),
+                    titleContentColor = Color.White
+                ),
+                navigationIcon = {
+                    if (selectedLayerName != null) {
+                        IconButton(
+                            onClick = { vm.selectLayer(null) },
+                            modifier = Modifier.testTag("top_deselect_layer_btn")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Layers",
+                                tint = Color.White
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { vm.openSheet(StudioSheetTab.PROJECTS) },
+                            modifier = Modifier.testTag("top_projects_btn")
+                        ) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = "Projects",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                },
+                title = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (selectedLayerName != null) showMotionInspectorDialog = true
+                                else vm.openSheet(StudioSheetTab.PROJECTS)
+                            }
+                    ) {
+                        Text(
+                            text = selectedLayerName ?: project.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        HorizontalDivider(
+                            color = StudioBorder.copy(alpha = 0.7f),
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                },
+                actions = {
+                    if (selectedLayerName != null) {
+                        IconButton(
+                            onClick = vm::duplicateSelectedLayer,
+                            modifier = Modifier.testTag("top_duplicate_layer_btn")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate Layer", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = vm::deleteSelectedLayer,
+                            modifier = Modifier.testTag("top_delete_layer_btn")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Layer", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = { showMotionInspectorDialog = true },
+                            modifier = Modifier.testTag("top_inspector_btn")
+                        ) {
+                            Icon(Icons.Default.MoreHoriz, contentDescription = "More Layer Options", tint = Color.White)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { vm.openSheet(StudioSheetTab.API_HUB) },
+                            modifier = Modifier.testTag("top_api_hub_btn")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "API & Studio Settings", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = { vm.openSheet(StudioSheetTab.EXPORT) },
+                            modifier = Modifier.testTag("top_export_btn")
+                        ) {
+                            Icon(Icons.Default.IosShare, contentDescription = "Export Video", tint = Color.White)
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(StudioVoid)
+        ) {
+            val isWideTablet = maxWidth >= 840.dp
+            if (isWideTablet) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .fillMaxHeight()
+                    ) {
+                        StudioStageCanvas(
+                            project = project,
+                            playheadSec = playheadSec,
+                            animTimeSec = effectiveAnimTimeSec,
+                            audioAmplitude = audioAmplitude,
+                            selectedLayerId = selectedLayerId,
+                            isRecordingActivity = isRecordingActivity,
+                            onTapStage = vm::hitTestAndSelect,
+                            onDragLayer = vm::dragSelectedLayer,
+                            onCameraZoomChange = vm::setCameraZoom,
+                            onCameraPan = vm::panCamera,
+                            onResetCamera = vm::resetCamera,
+                            onToggleAspectRatio = vm::toggleAspectRatio,
+                            onToggleChromaKey = vm::toggleChromaKey,
+                            modifier = Modifier.weight(1.05f)
+                        )
+                        TimelineEditorPanel(
+                            project = project,
+                            playheadSec = playheadSec,
+                            isPlaying = isPlaying,
+                            isRecordingActivity = isRecordingActivity,
+                            canUndo = canUndo,
+                            canRedo = canRedo,
+                            selectedLayerId = selectedLayerId,
+                            selectedLayerTool = selectedLayerTool,
+                            keyframeEditTarget = keyframeTarget,
+                            onUndo = vm::undo,
+                            onRedo = vm::redo,
+                            onJumpStart = vm::jumpToStart,
+                            onTogglePlay = vm::togglePlayPause,
+                            onJumpEnd = vm::jumpToEnd,
+                            onToggleRecordActivity = vm::toggleRecordActivity,
+                            onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
+                            onResetCamera = vm::resetCamera,
+                            onSeek = vm::seekTo,
+                            onSetDuration = vm::setProjectDuration,
+                            onSelectLayer = vm::selectLayer,
+                            onSelectLayerTool = vm::setSelectedLayerTool,
+                            onToggleVisibility = vm::toggleLayerVisibility,
+                            onTrimLeft = vm::trimSelectedLeftToPlayhead,
+                            onTrimRight = vm::trimSelectedRightToPlayhead,
+                            onDuplicateSelected = vm::duplicateSelectedLayer,
+                            onFlipSelected = vm::flipSelectedLayer,
+                            onBringFront = vm::bringSelectedToFront,
+                            onSendBack = vm::sendSelectedToBack,
+                            onClearRecordedActivity = vm::clearRecordedActivity,
+                            onOpenScenePicker = { vm.openSheet(StudioSheetTab.SCENES_PROPS) },
+                            onOpenInspector = { showMotionInspectorDialog = true },
+                            onUpdateSpriteCharacter = vm::updateSelectedSpriteCharacter,
+                            onUpdateCharacter = vm::updateSelectedCharacter,
+                            onUpdateShape = vm::updateSelectedShape,
+                            onUpdateProp = vm::updateSelectedProp,
+                            onToggleEditTarget = vm::setKeyframeEditTarget,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                    }
+
+                    Surface(
+                        color = StudioSurface,
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .fillMaxHeight()
+                    ) {
+                        StudioSheetHostContent(
+                            activeSheet = if (activeSheet == StudioSheetTab.NONE) StudioSheetTab.ADD_LAYER else activeSheet,
+                            vm = vm,
+                            project = project,
+                            apiSettings = apiSettings,
+                            ttsStatus = ttsStatus,
+                            isSynthesizingTts = isSynthesizingTts,
+                            apiTestStatus = apiTestStatus,
+                            onlineImages = onlineImages,
+                            onlineAudio = onlineAudio,
+                            isSearchingOnline = isSearchingOnline,
+                            downloadingId = downloadingId,
+                            previewingAudioUrl = previewingAudioUrl,
+                            cachedAssets = cachedAssets,
+                            savedProjects = savedProjects,
+                            isExporting = isExporting,
+                            exportProgress = exportProgress,
+                            exportStatus = exportStatus,
+                            lastExportResult = lastExportResult
+                        )
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        StudioStageCanvas(
+                            project = project,
+                            playheadSec = playheadSec,
+                            animTimeSec = effectiveAnimTimeSec,
+                            audioAmplitude = audioAmplitude,
+                            selectedLayerId = selectedLayerId,
+                            isRecordingActivity = isRecordingActivity,
+                            onTapStage = vm::hitTestAndSelect,
+                            onDragLayer = vm::dragSelectedLayer,
+                            onCameraZoomChange = vm::setCameraZoom,
+                            onCameraPan = vm::panCamera,
+                            onResetCamera = vm::resetCamera,
+                            onToggleAspectRatio = vm::toggleAspectRatio,
+                            onToggleChromaKey = vm::toggleChromaKey,
+                            modifier = Modifier.weight(1.05f)
+                        )
+                        TimelineEditorPanel(
+                            project = project,
+                            playheadSec = playheadSec,
+                            isPlaying = isPlaying,
+                            isRecordingActivity = isRecordingActivity,
+                            canUndo = canUndo,
+                            canRedo = canRedo,
+                            selectedLayerId = selectedLayerId,
+                            selectedLayerTool = selectedLayerTool,
+                            keyframeEditTarget = keyframeTarget,
+                            onUndo = vm::undo,
+                            onRedo = vm::redo,
+                            onJumpStart = vm::jumpToStart,
+                            onTogglePlay = vm::togglePlayPause,
+                            onJumpEnd = vm::jumpToEnd,
+                            onToggleRecordActivity = vm::toggleRecordActivity,
+                            onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
+                            onResetCamera = vm::resetCamera,
+                            onSeek = vm::seekTo,
+                            onSetDuration = vm::setProjectDuration,
+                            onSelectLayer = vm::selectLayer,
+                            onSelectLayerTool = vm::setSelectedLayerTool,
+                            onToggleVisibility = vm::toggleLayerVisibility,
+                            onTrimLeft = vm::trimSelectedLeftToPlayhead,
+                            onTrimRight = vm::trimSelectedRightToPlayhead,
+                            onDuplicateSelected = vm::duplicateSelectedLayer,
+                            onFlipSelected = vm::flipSelectedLayer,
+                            onBringFront = vm::bringSelectedToFront,
+                            onSendBack = vm::sendSelectedToBack,
+                            onClearRecordedActivity = vm::clearRecordedActivity,
+                            onOpenScenePicker = { vm.openSheet(StudioSheetTab.SCENES_PROPS) },
+                            onOpenInspector = { showMotionInspectorDialog = true },
+                            onUpdateSpriteCharacter = vm::updateSelectedSpriteCharacter,
+                            onUpdateCharacter = vm::updateSelectedCharacter,
+                            onUpdateShape = vm::updateSelectedShape,
+                            onUpdateProp = vm::updateSelectedProp,
+                            onToggleEditTarget = vm::setKeyframeEditTarget,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                    }
+
+                    // Screenshot 1 & 2 Signature Glowing Emerald '+' Floating Action Button
+                    if (activeSheet == StudioSheetTab.NONE) {
+                        Surface(
+                            color = Color(0xFF0E131E),
+                            shape = CircleShape,
+                            border = BorderStroke(2.5.dp, Color(0xFF00D67D)),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(end = 18.dp, bottom = 18.dp)
+                                .size(58.dp)
+                                .clickable { vm.openSheet(StudioSheetTab.ADD_LAYER) }
+                                .testTag("fab_add_layer")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add Layer, Character PNG, Shape or Audio",
+                                    tint = Color(0xFF00D67D),
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (activeSheet != StudioSheetTab.NONE) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ModalBottomSheet(
+                        onDismissRequest = vm::closeSheet,
+                        sheetState = sheetState,
+                        containerColor = Color(0xFF191D2C),
+                        dragHandle = null
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(if (activeSheet == StudioSheetTab.ADD_LAYER) 0.56f else 0.80f)
+                        ) {
+                            StudioSheetHostContent(
+                                activeSheet = activeSheet,
+                                vm = vm,
+                                project = project,
+                                apiSettings = apiSettings,
+                                ttsStatus = ttsStatus,
+                                isSynthesizingTts = isSynthesizingTts,
+                                apiTestStatus = apiTestStatus,
+                                onlineImages = onlineImages,
+                                onlineAudio = onlineAudio,
+                                isSearchingOnline = isSearchingOnline,
+                                downloadingId = downloadingId,
+                                previewingAudioUrl = previewingAudioUrl,
+                                cachedAssets = cachedAssets,
+                                savedProjects = savedProjects,
+                                isExporting = isExporting,
+                                exportProgress = exportProgress,
+                                exportStatus = exportStatus,
+                                lastExportResult = lastExportResult
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMotionInspectorDialog && (selectedSprite != null || selectedChar != null || selectedShape != null || selectedProp != null)) {
+        LayerMotionInspectorDialog(
+            projectDurationSec = project.durationSec,
+            spriteCharacter = selectedSprite,
+            character = selectedChar,
+            shape = selectedShape,
+            prop = selectedProp,
+            onUpdateSpriteCharacter = vm::updateSelectedSpriteCharacter,
+            onUpdateCharacter = vm::updateSelectedCharacter,
+            onUpdateShape = vm::updateSelectedShape,
+            onUpdateProp = vm::updateSelectedProp,
+            onDismiss = { showMotionInspectorDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun StudioSheetHostContent(
+    activeSheet: StudioSheetTab,
+    vm: StudioViewModel,
+    project: com.example.model.StudioProject,
+    apiSettings: com.example.data.local.StudioApiSettings,
+    ttsStatus: String,
+    isSynthesizingTts: Boolean,
+    apiTestStatus: String?,
+    onlineImages: List<com.example.model.OnlineMediaResult>,
+    onlineAudio: List<com.example.model.OnlineMediaResult>,
+    isSearchingOnline: Boolean,
+    downloadingId: String?,
+    previewingAudioUrl: String?,
+    cachedAssets: List<com.example.data.local.CachedAssetEntity>,
+    savedProjects: List<com.example.model.StudioProject>,
+    isExporting: Boolean,
+    exportProgress: Float,
+    exportStatus: String,
+    lastExportResult: com.example.engine.ExportResult?
+) {
+    when (activeSheet) {
+        StudioSheetTab.ADD_LAYER -> AddLayerDrawerContent(
+            project = project,
+            onImportChromaPng = vm::importChromaToonsPngSheet,
+            onAddSampleChromaQueen = vm::addSampleChromaQueen,
+            onAddShape = vm::addShapeLayer,
+            onAddCharacter = vm::addCharacter,
+            onSelectScene = vm::insertOrUpdateSceneCut,
+            onAddProp = vm::addBuiltInProp,
+            onImportGalleryImage = vm::importGalleryImage,
+            onJumpToTab = vm::openSheet,
+            onClose = vm::closeSheet
+        )
+        StudioSheetTab.CHARACTERS -> CharacterLibrarySheetContent(onAddCharacter = vm::addCharacter)
+        StudioSheetTab.SCENES_PROPS -> ScenesAndPropsSheetContent(
+            onSelectScene = vm::insertOrUpdateSceneCut,
+            onAddProp = vm::addBuiltInProp,
+            onImportGalleryImage = vm::importGalleryImage
+        )
+        StudioSheetTab.ONLINE_MEDIA -> OnlineMediaSearchSheetContent(
+            onlineImages = onlineImages,
+            onlineAudio = onlineAudio,
+            cachedAssets = cachedAssets,
+            isSearching = isSearchingOnline,
+            downloadingId = downloadingId,
+            previewingAudioUrl = previewingAudioUrl,
+            onSearchImages = vm::searchOnlineImages,
+            onSearchAudio = vm::searchOnlineAudio,
+            onToggleAudioPreview = vm::toggleOnlineAudioPreview,
+            onDownloadAndImport = vm::downloadAndImportOnlineAsset,
+            onApplyCachedAsset = vm::applyCachedAsset
+        )
+        StudioSheetTab.AUDIO_TTS -> AudioAndTtsSheetContent(
+            project = project,
+            apiSettings = apiSettings,
+            ttsStatus = ttsStatus,
+            isSynthesizing = isSynthesizingTts,
+            onScriptChange = vm::updateScriptText,
+            onSelectEngine = vm::setActiveTtsEngine,
+            onSetOfflineParams = vm::setOfflineTtsParams,
+            onSpeakOfflinePreview = vm::speakOfflineLivePreview,
+            onGenerateScriptWithGemini = vm::generateHindiScriptWithGemini,
+            onSynthesizeToTimeline = vm::synthesizeScriptToTimeline,
+            onImportLocalAudio = vm::importLocalAudio,
+            onVolumeChange = vm::setTrackVolume,
+            onRemoveAudioTrack = vm::removeAudioTrack,
+            onOpenApiHub = { vm.openSheet(StudioSheetTab.API_HUB) },
+            onOpenOnlineAudio = { vm.openSheet(StudioSheetTab.ONLINE_MEDIA) }
+        )
+        StudioSheetTab.API_HUB -> ApiKeysHubSheetContent(
+            apiSettings = apiSettings,
+            apiTestStatus = apiTestStatus,
+            onSaveGeminiKey = vm::saveGeminiKey,
+            onTestGeminiKey = vm::testGeminiConnection,
+            onSetGeminiVoice = vm::setGeminiVoice,
+            onSaveGoogleCloudKey = vm::saveGoogleCloudTtsKey,
+            onSetGoogleCloudVoice = vm::setGoogleCloudVoice,
+            onAddCustomConnection = vm::addOrUpdateCustomConnection,
+            onSelectCustomConnection = vm::selectCustomConnection,
+            onDeleteCustomConnection = vm::deleteCustomConnection
+        )
+        StudioSheetTab.TEXT_OVERLAYS -> TextOverlaySheetContent(
+            project = project,
+            onAddTextOverlay = vm::addTextOverlay,
+            onDeleteTextOverlay = vm::deleteTextOverlay,
+            onRemoveSceneCut = vm::removeSceneKeyframe
+        )
+        StudioSheetTab.EXPORT -> MultiFormatExportSheetContent(
+            project = project,
+            isExporting = isExporting,
+            exportProgress = exportProgress,
+            exportStatus = exportStatus,
+            lastResult = lastExportResult,
+            onStartExport = vm::exportProject
+        )
+        StudioSheetTab.PROJECTS -> ProjectsManagerSheetContent(
+            currentProject = project,
+            savedProjects = savedProjects,
+            onRenameCurrent = vm::renameProject,
+            onCreateNew = vm::createNewProject,
+            onLoadProject = vm::loadProject,
+            onDeleteProject = vm::deleteProject
+        )
+        StudioSheetTab.NEW_PROJECT_MODAL -> NewProjectModalContent(
+            defaultTitle = "New Project ${savedProjects.size + 1}",
+            onCreateProject = vm::createConfiguredProject,
+            onDismiss = vm::closeSheet
+        )
+        StudioSheetTab.NONE -> Unit
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "VectorStudio",
+  "description": "2D Vector Animation & Timeline Video Studio with 100+ procedural characters, online copyright-free media search, dual TTS/Gemini voiceover, and hardware MP4/multi-format export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

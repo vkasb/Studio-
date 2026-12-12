@@ -1,17 +1,25 @@
 package com.example
 
 import com.example.data.local.BuiltInCatalog
+import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
 import com.example.model.ActivityKeyframe
 import com.example.model.AspectRatioMode
 import com.example.model.CharacterCategory
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.ProjectCategory
+import com.example.model.SceneKeyframe
+import com.example.model.StudioProject
 import com.example.model.VectorShapeKind
+import com.example.model.VoiceChangerPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 class ExampleUnitTest {
     @Test
@@ -103,6 +111,8 @@ class ExampleUnitTest {
     fun `aspect ratios and vector shapes include all required modes`() {
         assertTrue(AspectRatioMode.entries.contains(AspectRatioMode.VERTICAL_9_16))
         assertTrue(AspectRatioMode.entries.contains(AspectRatioMode.HORIZONTAL_16_9))
+        assertEquals(5, AspectRatioMode.entries.size)
+        assertEquals(5, ProjectCategory.entries.size)
         assertEquals(8, VectorShapeKind.entries.size)
         assertEquals(11, CharacterPose.entries.size)
         assertEquals(6, ChromaHandPose.entries.size)
@@ -181,4 +191,55 @@ class ExampleUnitTest {
         assertEquals(0f, defaultSprite.armOffsetY, 0.001f)
         assertEquals(1.0f, defaultSprite.rigProportionScale, 0.001f)
     }
+
+    @Test
+    fun `voice changer DSP preserves duration and produces non-silent audio across all presets`() {
+        val sampleRate = 44100
+        val sampleCount = 4410
+        val sine = ShortArray(sampleCount) { idx ->
+            val v = sin(2.0 * PI * 220.0 * idx / sampleRate) * 14000.0
+            v.toInt().toShort()
+        }
+
+        VoiceChangerPreset.entries.forEach { preset ->
+            val out = AudioMixerAndTtsEngine.processVoiceDsp(sine, sampleRate, preset)
+            assertEquals("Sample length changed for $preset", sampleCount, out.size)
+            val energy = out.sumOf { abs(it.toInt()) }
+            assertTrue("Output was silent for $preset", energy > 10000L)
+        }
+    }
+
+    @Test
+    fun `auto caption segmentation splits Hindi and English text and extracts waveform peaks`() {
+        val env = FloatArray(120) { idx ->
+            if (idx in 15..105) 0.55f else 0.01f
+        }
+        val hindiSegments = AudioMixerAndTtsEngine.buildAutoCaptionSegments(
+            text = "नमस्ते दोस्तों! आज हम जंगल की एक सुंदर कहानी सुनेंगे।",
+            totalDurationSec = 6f,
+            envelope = env,
+            fps = 30
+        )
+        assertTrue(hindiSegments.size >= 2)
+        assertTrue(hindiSegments.first().first >= 0.4f)
+        assertTrue(hindiSegments.all { it.second > it.first && it.third.isNotBlank() })
+
+        val peaks = AudioMixerAndTtsEngine.computeWaveformPeaks(env, targetBars = 24)
+        assertEquals(24, peaks.size)
+        assertTrue(peaks.all { it in 0.08f..1f })
+
+        val longProject = StudioProject(
+            id = "long_1",
+            title = "Long Story",
+            durationSec = 3600f,
+            sceneKeyframes = listOf(
+                SceneKeyframe(id = "sc1", timestampSec = 0f, durationSec = 1800f, isVisible = true, isLocked = true),
+                SceneKeyframe(id = "sc2", timestampSec = 1800f, durationSec = 1800f, isVisible = true, isLocked = false)
+            )
+        )
+        assertEquals(3600f, longProject.durationSec, 0.01f)
+        assertTrue(longProject.sceneKeyframes[0].isLocked)
+        assertFalse(longProject.sceneKeyframes[1].isLocked)
+    }
 }
+

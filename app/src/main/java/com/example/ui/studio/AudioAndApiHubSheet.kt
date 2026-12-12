@@ -1,10 +1,16 @@
 package com.example.ui.studio
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,9 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,15 +30,22 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,15 +61,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.local.StudioApiSettings
 import com.example.model.CustomApiConnection
 import com.example.model.StudioProject
 import com.example.model.TtsEngineMode
+import com.example.model.VoiceChangerPreset
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
@@ -74,6 +91,15 @@ fun AudioAndTtsSheetContent(
     apiSettings: StudioApiSettings,
     ttsStatus: String,
     isSynthesizing: Boolean,
+    isRecordingMic: Boolean,
+    micRecordSec: Float,
+    isChangingVoice: Boolean,
+    onStartMicRecording: () -> Unit,
+    onStopMicRecording: () -> Unit,
+    onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
+    onGenerateAutoCaptions: (String) -> Unit,
+    onToggleVisibility: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
     onScriptChange: (String) -> Unit,
     onSelectEngine: (TtsEngineMode) -> Unit,
     onSetOfflineParams: (Float, Float) -> Unit,
@@ -86,13 +112,26 @@ fun AudioAndTtsSheetContent(
     onOpenApiHub: () -> Unit,
     onOpenOnlineAudio: () -> Unit
 ) {
+    val context = LocalContext.current
     var aiTopic by remember { mutableStateOf("") }
     var importAsBgm by remember { mutableStateOf(false) }
+    var micPermissionMsg by remember { mutableStateOf<String?>(null) }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onImportLocalAudio(uri, importAsBgm)
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            micPermissionMsg = null
+            onStartMicRecording()
+        } else {
+            micPermissionMsg = "Microphone permission is required to record voice."
+        }
     }
 
     Column(
@@ -102,17 +141,116 @@ fun AudioAndTtsSheetContent(
             .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Dual Audio & Hindi TTS Studio", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+        Text("Voice Recorder, Voice Changer & TTS", style = MaterialTheme.typography.headlineSmall, color = Color.White)
         Text(ttsStatus, style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
 
+        // 0. Live Mic Voice Recorder Card (Drives character lip-sync, eye-blinks & hand gestures live!)
+        Surface(
+            color = if (isRecordingMic) CrimsonError.copy(alpha = 0.14f) else StudioSurfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.5.dp, if (isRecordingMic) CrimsonError else CyanSecondary.copy(alpha = 0.5f))
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (isRecordingMic) CrimsonError else CyanSecondary.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isRecordingMic) Icons.Default.GraphicEq else Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = if (isRecordingMic) Color.White else CyanSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = if (isRecordingMic) "Recording Live (${String.format("%.1fs", micRecordSec)})" else "Record Character Voice",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Characters lip-sync, blink eyes & gesture with your voice",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (isRecordingMic) {
+                                onStopMicRecording()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    micPermissionMsg = null
+                                    onStartMicRecording()
+                                } else {
+                                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRecordingMic) CrimsonError else Color(0xFF00D67D),
+                            contentColor = if (isRecordingMic) Color.White else Color.Black
+                        ),
+                        modifier = Modifier.testTag("mic_record_toggle_btn")
+                    ) {
+                        Icon(
+                            if (isRecordingMic) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isRecordingMic) "Stop" else "Record")
+                    }
+                }
+                if (micPermissionMsg != null) {
+                    Text(micPermissionMsg!!, style = MaterialTheme.typography.labelSmall, color = AmberTertiary)
+                }
+
+                // Quick Auto-Caption from Voice/Script in Hindi or English
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onGenerateAutoCaptions("hi-IN") },
+                        modifier = Modifier.weight(1f).testTag("audio_autocaption_hi_btn")
+                    ) {
+                        Text("Auto-Caption (हिंदी)", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onGenerateAutoCaptions("en-IN") },
+                        modifier = Modifier.weight(1f).testTag("audio_autocaption_en_btn")
+                    ) {
+                        Text("Auto-Caption (English)", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         // 1. Engine Selector (Offline Android Engine + Gemini API + Google Cloud TTS + Custom API)
-        Text("Select Voice Engine", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
+        Text("Select TTS Voice Engine", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
         TtsEngineMode.entries.forEach { mode ->
             val selected = apiSettings.activeTtsEngine == mode
             Surface(
                 color = if (selected) CoralPrimary.copy(alpha = 0.16f) else StudioSurfaceElevated,
                 shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) CoralPrimary else StudioBorder),
+                border = BorderStroke(1.dp, if (selected) CoralPrimary else StudioBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onSelectEngine(mode) }
@@ -158,7 +296,7 @@ fun AudioAndTtsSheetContent(
             Surface(
                 color = StudioSurfaceElevated,
                 shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+                border = BorderStroke(1.dp, StudioBorder)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text(
@@ -242,8 +380,8 @@ fun AudioAndTtsSheetContent(
             }
         }
 
-        // 4. Dual Track Mixer (Voiceover + BGM)
-        Text("Dual Track Mixer (Voiceover + BGM)", style = MaterialTheme.typography.titleSmall, color = AmberTertiary)
+        // 4. Dual Track Mixer (Voiceover + BGM) & Voice Changer FX
+        Text("Dual Track Mixer & Voice Changer", style = MaterialTheme.typography.titleSmall, color = AmberTertiary)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -282,9 +420,9 @@ fun AudioAndTtsSheetContent(
             Surface(
                 color = StudioSurfaceElevated,
                 shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+                border = BorderStroke(1.dp, if (track.isLocked) AmberTertiary else StudioBorder)
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             if (track.isBgm) Icons.Default.MusicNote else Icons.Default.Mic,
@@ -294,7 +432,25 @@ fun AudioAndTtsSheetContent(
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(track.title, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                            Text("${track.sourceType.label} • Vol ${(track.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                "${track.sourceType.label} • ${track.voicePreset.label} • Vol ${(track.volume * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { onToggleVisibility(track.id) }) {
+                            Icon(
+                                if (track.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = "Mute / Hide Audio",
+                                tint = if (track.isVisible) Color.White else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { onToggleLock(track.id) }) {
+                            Icon(
+                                if (track.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = "Lock Audio",
+                                tint = if (track.isLocked) AmberTertiary else TextSecondary
+                            )
                         }
                         IconButton(onClick = { onRemoveAudioTrack(track.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Remove Audio", tint = CrimsonError)
@@ -305,6 +461,37 @@ fun AudioAndTtsSheetContent(
                         onValueChange = { onVolumeChange(track.isBgm, it) },
                         valueRange = 0f..1.2f
                     )
+                    if (!track.isBgm) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isChangingVoice) "Processing FX..." else "Voice Changer:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralPrimary
+                            )
+                            if (isChangingVoice) {
+                                Spacer(Modifier.width(6.dp))
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = CoralPrimary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            VoiceChangerPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = track.voicePreset == preset,
+                                    enabled = !isChangingVoice && !track.isLocked,
+                                    onClick = { onApplyVoicePreset(track.id, preset) },
+                                    label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CoralPrimary.copy(alpha = 0.25f),
+                                        selectedLabelColor = CoralPrimary
+                                    ),
+                                    modifier = Modifier.testTag("voice_preset_${preset.name}")
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

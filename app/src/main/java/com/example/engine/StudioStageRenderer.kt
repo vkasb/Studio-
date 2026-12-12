@@ -75,10 +75,13 @@ object StudioStageRenderer {
         canvas.scale(zoom, zoom)
         canvas.translate(-width / 2f, -height / 2f)
 
-        // 1. Active Scene Keyframe at timeSec
+        // 1. Active Scene Keyframe at timeSec (respecting clip durationSec range)
         val activeScene: SceneKeyframe? = project.sceneKeyframes
-            .filter { it.timestampSec <= timeSec }
+            .filter { timeSec >= it.timestampSec && timeSec <= it.timestampSec + it.durationSec }
             .maxByOrNull { it.timestampSec }
+            ?: project.sceneKeyframes
+                .filter { it.timestampSec <= timeSec }
+                .maxByOrNull { it.timestampSec }
             ?: project.sceneKeyframes.minByOrNull { it.timestampSec }
 
         VectorSceneRenderer.renderBackground(

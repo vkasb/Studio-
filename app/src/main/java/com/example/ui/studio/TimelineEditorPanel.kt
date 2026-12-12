@@ -28,24 +28,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Pause
@@ -56,12 +63,12 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -92,27 +99,27 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AudioTrackItem
 import com.example.model.CharacterEmotion
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
 import com.example.model.PropLayer
+import com.example.model.SceneKeyframe
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
+import com.example.model.TextOverlayItem
+import com.example.model.VoiceChangerPreset
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.StudioBorder
-import com.example.ui.theme.StudioSurface
-import com.example.ui.theme.StudioSurfaceElevated
-import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.KeyframeEditTarget
@@ -124,6 +131,7 @@ private data class TimelineDisplayLayer(
     val startSec: Float,
     val endSec: Float,
     val isVisible: Boolean,
+    val isLocked: Boolean,
     val zOrder: Int,
     val badgeColor: Color,
     val barColor: Color,
@@ -151,6 +159,8 @@ fun TimelineEditorPanel(
     playheadSec: Float,
     isPlaying: Boolean,
     isRecordingActivity: Boolean,
+    isChangingVoice: Boolean,
+    magnetSnapEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     selectedLayerId: String?,
@@ -161,6 +171,8 @@ fun TimelineEditorPanel(
     onJumpStart: () -> Unit,
     onTogglePlay: () -> Unit,
     onJumpEnd: () -> Unit,
+    onSplitAtPlayhead: () -> Unit,
+    onToggleMagnetSnap: () -> Unit,
     onToggleRecordActivity: () -> Unit,
     onSnapshotKeyframe: () -> Unit,
     onResetCamera: () -> Unit,
@@ -169,6 +181,10 @@ fun TimelineEditorPanel(
     onSelectLayer: (String?) -> Unit,
     onSelectLayerTool: (SelectedLayerTool) -> Unit,
     onToggleVisibility: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
+    onMoveClip: (String, Float) -> Unit,
+    onResizeClipLeft: (String, Float) -> Unit,
+    onResizeClipRight: (String, Float) -> Unit,
     onTrimLeft: () -> Unit,
     onTrimRight: () -> Unit,
     onDuplicateSelected: () -> Unit,
@@ -177,11 +193,19 @@ fun TimelineEditorPanel(
     onSendBack: () -> Unit,
     onClearRecordedActivity: () -> Unit,
     onOpenScenePicker: () -> Unit,
+    onOpenTextEditor: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
     onOpenInspector: () -> Unit,
     onUpdateSpriteCharacter: ((SpriteCharacterLayer) -> SpriteCharacterLayer) -> Unit,
     onUpdateCharacter: ((CharacterLayer) -> CharacterLayer) -> Unit,
     onUpdateShape: ((ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateProp: ((PropLayer) -> PropLayer) -> Unit,
+    onUpdateTextOverlay: (String, (TextOverlayItem) -> TextOverlayItem) -> Unit,
+    onRemoveSceneCut: (String) -> Unit,
+    onRemoveAudioTrack: (String) -> Unit,
+    onDeleteTextOverlay: (String) -> Unit,
+    onSetTrackVolume: (Boolean, Float) -> Unit,
+    onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
     onToggleEditTarget: (KeyframeEditTarget) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -197,6 +221,7 @@ fun TimelineEditorPanel(
                         startSec = sp.startTimeSec,
                         endSec = sp.endTimeSec,
                         isVisible = sp.isVisible,
+                        isLocked = sp.isLocked,
                         zOrder = sp.zOrder,
                         badgeColor = Color(0xFF00D67D),
                         barColor = Color(0xFF47C1BF),
@@ -214,6 +239,7 @@ fun TimelineEditorPanel(
                         startSec = ch.startTimeSec,
                         endSec = ch.endTimeSec,
                         isVisible = ch.isVisible,
+                        isLocked = ch.isLocked,
                         zOrder = ch.zOrder,
                         badgeColor = CoralPrimary,
                         barColor = Color(0xFF56B4D3),
@@ -231,6 +257,7 @@ fun TimelineEditorPanel(
                         startSec = sh.startTimeSec,
                         endSec = sh.endTimeSec,
                         isVisible = sh.isVisible,
+                        isLocked = sh.isLocked,
                         zOrder = sh.zOrder,
                         badgeColor = Color(sh.fillColorHex.toInt()),
                         barColor = Color(0xFF53C0C8),
@@ -248,6 +275,7 @@ fun TimelineEditorPanel(
                         startSec = pr.startTimeSec,
                         endSec = pr.endTimeSec,
                         isVisible = pr.isVisible,
+                        isLocked = pr.isLocked,
                         zOrder = pr.zOrder,
                         badgeColor = AmberTertiary,
                         barColor = Color(0xFF58A6C9),
@@ -275,101 +303,174 @@ fun TimelineEditorPanel(
     val selectedProp = remember(project.props, selectedLayerId) {
         project.props.firstOrNull { it.id == selectedLayerId }
     }
+    val selectedScene = remember(project.sceneKeyframes, selectedLayerId) {
+        project.sceneKeyframes.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedText = remember(project.textOverlays, selectedLayerId) {
+        project.textOverlays.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedAudio = remember(project.audioTracks, selectedLayerId) {
+        project.audioTracks.firstOrNull { it.id == selectedLayerId }
+    }
+
+    val nonObjectLayerInfo: TimelineDisplayLayer? = remember(selectedScene, selectedText, selectedAudio) {
+        when {
+            selectedScene != null -> TimelineDisplayLayer(
+                id = selectedScene.id,
+                name = "BG: ${selectedScene.label}",
+                startSec = selectedScene.timestampSec,
+                endSec = selectedScene.timestampSec + selectedScene.durationSec,
+                isVisible = selectedScene.isVisible,
+                isLocked = selectedScene.isLocked,
+                zOrder = 0,
+                badgeColor = EmeraldSuccess,
+                barColor = EmeraldSuccess,
+                icon = Icons.Default.Image,
+                keyframeTimes = emptyList(),
+                tag = "Background"
+            )
+            selectedText != null -> TimelineDisplayLayer(
+                id = selectedText.id,
+                name = selectedText.text,
+                startSec = selectedText.startTimeSec,
+                endSec = selectedText.endTimeSec,
+                isVisible = selectedText.isVisible,
+                isLocked = selectedText.isLocked,
+                zOrder = 0,
+                badgeColor = Color(0xFFECA118),
+                barColor = Color(0xFFECA118),
+                icon = Icons.Default.TextFields,
+                keyframeTimes = emptyList(),
+                tag = "Text"
+            )
+            selectedAudio != null -> TimelineDisplayLayer(
+                id = selectedAudio.id,
+                name = selectedAudio.title,
+                startSec = selectedAudio.startTimeSec,
+                endSec = selectedAudio.startTimeSec + selectedAudio.durationSec,
+                isVisible = selectedAudio.isVisible,
+                isLocked = selectedAudio.isLocked,
+                zOrder = 0,
+                badgeColor = Color(0xFFFF3E7F),
+                barColor = Color(0xFFFF3E7F),
+                icon = if (selectedAudio.isBgm) Icons.Default.MusicNote else Icons.Default.Mic,
+                keyframeTimes = emptyList(),
+                tag = "Audio"
+            )
+            else -> null
+        }
+    }
+
+    val activeHeaderLayer = selectedDisplayLayer ?: nonObjectLayerInfo
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xFF141622))
     ) {
-        // 1. Middle Transport Control Bar (Screenshot 1-3: Undo, Redo, |<, Play/Pause, >|, REC, +Keyframe, Fit)
+        // 1. Pro Video Editor Transport Bar (Undo, Redo, |<, Play, >|, Split, Magnet Snap, REC, +Key, Fit)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF171A28))
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onUndo,
                 enabled = canUndo,
-                modifier = Modifier.size(42.dp).testTag("timeline_undo_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_undo_btn")
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Undo,
-                    contentDescription = "Undo",
-                    tint = if (canUndo) Color.White else TextMuted,
-                    modifier = Modifier.size(21.dp)
-                )
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else TextMuted, modifier = Modifier.size(20.dp))
             }
             IconButton(
                 onClick = onRedo,
                 enabled = canRedo,
-                modifier = Modifier.size(42.dp).testTag("timeline_redo_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_redo_btn")
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Redo,
-                    contentDescription = "Redo",
-                    tint = if (canRedo) Color.White else TextMuted,
-                    modifier = Modifier.size(21.dp)
-                )
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else TextMuted, modifier = Modifier.size(20.dp))
             }
             IconButton(
                 onClick = onJumpStart,
-                modifier = Modifier.size(42.dp).testTag("timeline_jump_start_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_jump_start_btn")
             ) {
-                Icon(
-                    Icons.Default.SkipPrevious,
-                    contentDescription = "Jump to Start",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Jump to Start", tint = Color.White, modifier = Modifier.size(22.dp))
             }
             IconButton(
                 onClick = onTogglePlay,
-                modifier = Modifier.size(44.dp).testTag("timeline_play_pause_btn")
+                modifier = Modifier.size(42.dp).testTag("timeline_play_pause_btn")
             ) {
                 Icon(
                     if (isPlaying && !isRecordingActivity) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(27.dp)
                 )
             }
             IconButton(
                 onClick = onJumpEnd,
-                modifier = Modifier.size(42.dp).testTag("timeline_jump_end_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_jump_end_btn")
             ) {
-                Icon(
-                    Icons.Default.SkipNext,
-                    contentDescription = "Jump to End",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
+                Icon(Icons.Default.SkipNext, contentDescription = "Jump to End", tint = Color.White, modifier = Modifier.size(22.dp))
             }
-            // Live Activity REC Toggle (Chroma Toons style activity capture)
+            IconButton(
+                onClick = onSplitAtPlayhead,
+                modifier = Modifier.size(38.dp).testTag("timeline_split_btn")
+            ) {
+                Icon(Icons.Default.ContentCut, contentDescription = "Split Clip at Playhead", tint = CyanSecondary, modifier = Modifier.size(19.dp))
+            }
+            Surface(
+                color = if (magnetSnapEnabled) EmeraldSuccess.copy(alpha = 0.2f) else Color(0xFF23273B),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, if (magnetSnapEnabled) EmeraldSuccess else StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onToggleMagnetSnap)
+                    .testTag("timeline_magnet_snap_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Bolt,
+                        contentDescription = "Magnetic Snap",
+                        tint = if (magnetSnapEnabled) EmeraldSuccess else TextMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = if (magnetSnapEnabled) "SNAP" else "FREE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (magnetSnapEnabled) EmeraldSuccess else TextMuted
+                    )
+                }
+            }
+            Spacer(Modifier.width(2.dp))
             Surface(
                 color = if (isRecordingActivity) CrimsonError else Color(0xFF25293D),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(9.dp),
                 border = BorderStroke(1.dp, if (isRecordingActivity) Color.White else CrimsonError.copy(alpha = 0.7f)),
                 modifier = Modifier
                     .clickable(onClick = onToggleRecordActivity)
                     .testTag("timeline_rec_activity_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(9.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(if (isRecordingActivity) Color.White else CrimsonError)
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = if (isRecordingActivity) "STOP" else "REC",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
@@ -377,33 +478,23 @@ fun TimelineEditorPanel(
             }
             IconButton(
                 onClick = onSnapshotKeyframe,
-                modifier = Modifier.size(40.dp).testTag("timeline_keyframe_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_keyframe_btn")
             ) {
-                Icon(
-                    Icons.Default.BookmarkAdd,
-                    contentDescription = "Record Keyframe",
-                    tint = CyanSecondary,
-                    modifier = Modifier.size(21.dp)
-                )
+                Icon(Icons.Default.BookmarkAdd, contentDescription = "Record Keyframe", tint = CyanSecondary, modifier = Modifier.size(19.dp))
             }
             IconButton(
                 onClick = onResetCamera,
-                modifier = Modifier.size(40.dp).testTag("timeline_fit_stage_btn")
+                modifier = Modifier.size(38.dp).testTag("timeline_fit_stage_btn")
             ) {
-                Icon(
-                    Icons.Default.CropFree,
-                    contentDescription = "Reset Stage View",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+                Icon(Icons.Default.CropFree, contentDescription = "Reset Stage View", tint = Color.White, modifier = Modifier.size(19.dp))
             }
         }
 
-        // 2. Centered Timecode + Interactive Tick-Mark Ruler + Vertical Playhead Line
+        // 2. Interactive Tick-Mark Ruler + Playhead + Unlimited Duration Pill
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(42.dp)
                 .background(Color(0xFF121420))
                 .pointerInput(project.durationSec) {
                     detectTapGestures { pos ->
@@ -445,7 +536,6 @@ fun TimelineEditorPanel(
                 )
             }
 
-            // Centered / Tracking Timecode Pill (00:00:00)
             Surface(
                 color = Color(0xFF25293B),
                 shape = RoundedCornerShape(6.dp),
@@ -454,14 +544,13 @@ fun TimelineEditorPanel(
                 Text(
                     text = formatTimecodeFrames(playheadSec, project.fps),
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                 )
             }
 
-            // Right Duration Pill
             Surface(
                 color = Color(0xFF1F2335),
                 shape = RoundedCornerShape(6.dp),
@@ -473,7 +562,7 @@ fun TimelineEditorPanel(
                     .testTag("duration_picker_btn")
             ) {
                 Text(
-                    text = "${project.durationSec.toInt()}s",
+                    text = "${project.durationSec.toInt()}s ∞",
                     style = MaterialTheme.typography.labelSmall,
                     color = AmberTertiary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -481,23 +570,29 @@ fun TimelineEditorPanel(
             }
         }
 
-        // 3. Lower Section: Selected Layer Inspector (Screenshot 3) OR Multi-Layer Split Timeline (Screenshot 1 & 2)
-        if (selectedDisplayLayer != null) {
+        // 3. Selected Clip Inspector OR Multi-Track Magnetic Video Timeline
+        if (activeHeaderLayer != null) {
             SelectedLayerControlPanel(
-                layer = selectedDisplayLayer,
+                layer = activeHeaderLayer,
                 spriteChar = selectedSprite,
                 vectorChar = selectedChar,
                 shape = selectedShape,
                 prop = selectedProp,
+                selectedScene = selectedScene,
+                selectedText = selectedText,
+                selectedAudio = selectedAudio,
+                isChangingVoice = isChangingVoice,
                 projectDuration = project.durationSec,
                 playheadSec = playheadSec,
                 selectedTool = selectedLayerTool,
                 editTarget = keyframeEditTarget,
                 onBackToAllLayers = { onSelectLayer(null) },
-                onToggleVisibility = { onToggleVisibility(selectedDisplayLayer.id) },
+                onToggleVisibility = { onToggleVisibility(activeHeaderLayer.id) },
+                onToggleLock = { onToggleLock(activeHeaderLayer.id) },
                 onSelectTool = onSelectLayerTool,
                 onOpenDuration = { showDurationDialog = true },
                 onTrimLeft = onTrimLeft,
+                onSplitAtPlayhead = onSplitAtPlayhead,
                 onRecordKeyframe = onSnapshotKeyframe,
                 onTrimRight = onTrimRight,
                 onDuplicate = onDuplicateSelected,
@@ -505,22 +600,39 @@ fun TimelineEditorPanel(
                 onBringFront = onBringFront,
                 onSendBack = onSendBack,
                 onClearRec = onClearRecordedActivity,
+                onOpenScenePicker = onOpenScenePicker,
+                onOpenTextEditor = onOpenTextEditor,
+                onOpenAudioStudio = onOpenAudioStudio,
                 onOpenInspector = onOpenInspector,
                 onToggleEditTarget = onToggleEditTarget,
                 onUpdateSprite = onUpdateSpriteCharacter,
                 onUpdateVectorChar = onUpdateCharacter,
                 onUpdateShape = onUpdateShape,
                 onUpdateProp = onUpdateProp,
+                onResizeClipRight = onResizeClipRight,
+                onRemoveSceneCut = onRemoveSceneCut,
+                onUpdateTextOverlay = onUpdateTextOverlay,
+                onDeleteTextOverlay = onDeleteTextOverlay,
+                onSetTrackVolume = onSetTrackVolume,
+                onApplyVoicePreset = onApplyVoicePreset,
+                onRemoveAudioTrack = onRemoveAudioTrack,
                 modifier = Modifier.weight(1f)
             )
         } else {
             SplitTimelineTrackArea(
                 project = project,
                 layers = displayLayers,
+                selectedLayerId = selectedLayerId,
                 playheadSec = playheadSec,
                 onSelectLayer = onSelectLayer,
                 onToggleVisibility = onToggleVisibility,
+                onToggleLock = onToggleLock,
+                onMoveClip = onMoveClip,
+                onResizeLeft = onResizeClipLeft,
+                onResizeRight = onResizeClipRight,
                 onOpenScenePicker = onOpenScenePicker,
+                onOpenAudioStudio = onOpenAudioStudio,
+                onOpenTextEditor = onOpenTextEditor,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -530,21 +642,36 @@ fun TimelineEditorPanel(
         var inputText by remember(project.durationSec) { mutableStateOf(project.durationSec.toInt().toString()) }
         AlertDialog(
             onDismissRequest = { showDurationDialog = false },
-            title = { Text("Timeline Duration (5s – 1800s)") },
+            title = { Text("Video Duration (Unlimited)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Set any length (5s, 10m, 60m+). Timeline also auto-expands when adding or resizing clips.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Total Seconds") },
+                        label = { Text("Total Seconds (Unlimited)") },
                         singleLine = true
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(15, 30, 60, 180, 600).forEach { preset ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            15 to "15s",
+                            60 to "1m",
+                            300 to "5m",
+                            900 to "15m",
+                            1800 to "30m",
+                            3600 to "60m"
+                        ).forEach { (sec, label) ->
                             FilterChip(
-                                selected = inputText == preset.toString(),
-                                onClick = { inputText = preset.toString() },
-                                label = { Text("${preset}s") }
+                                selected = inputText == sec.toString(),
+                                onClick = { inputText = sec.toString() },
+                                label = { Text(label) }
                             )
                         }
                     }
@@ -552,7 +679,7 @@ fun TimelineEditorPanel(
             },
             confirmButton = {
                 Button(onClick = {
-                    val v = inputText.toFloatOrNull() ?: 15f
+                    val v = (inputText.toFloatOrNull() ?: 15f).coerceAtLeast(5f)
                     onSetDuration(v)
                     showDurationDialog = false
                 }) { Text("Apply") }
@@ -568,10 +695,17 @@ fun TimelineEditorPanel(
 private fun SplitTimelineTrackArea(
     project: StudioProject,
     layers: List<TimelineDisplayLayer>,
+    selectedLayerId: String?,
     playheadSec: Float,
     onSelectLayer: (String?) -> Unit,
     onToggleVisibility: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
+    onMoveClip: (String, Float) -> Unit,
+    onResizeLeft: (String, Float) -> Unit,
+    onResizeRight: (String, Float) -> Unit,
     onOpenScenePicker: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
+    onOpenTextEditor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dur = project.durationSec.coerceAtLeast(1f)
@@ -582,199 +716,196 @@ private fun SplitTimelineTrackArea(
             .fillMaxWidth()
             .background(Color(0xFF141622))
     ) {
-        if (layers.isEmpty()) {
-            Column(
-                modifier = Modifier.align(Alignment.Center).padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "No layers yet",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextSecondary
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Tap the green + button below to upload a Chroma Toons PNG sheet, add a Shape, or pick from 109 Characters.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    textAlign = TextAlign.Center
+        LazyColumn(
+            contentPadding = PaddingValues(top = 6.dp, bottom = 78.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // 1. Dedicated Multi-Clip Background Track
+            item(key = "bg_track_row") {
+                BackgroundTrackTimelineRow(
+                    scenes = project.sceneKeyframes,
+                    projectDuration = dur,
+                    selectedLayerId = selectedLayerId,
+                    onSelectClip = { onSelectLayer(it) },
+                    onToggleVisibility = onToggleVisibility,
+                    onToggleLock = onToggleLock,
+                    onMoveClip = onMoveClip,
+                    onResizeLeft = onResizeLeft,
+                    onResizeRight = onResizeRight,
+                    onOpenScenePicker = onOpenScenePicker
                 )
             }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(top = 6.dp, bottom = 78.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(layers, key = { it.id }) { layer ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Left Visibility + Icon Badge Pill (Screenshot 1)
-                        Surface(
-                            color = Color(0xFF212434),
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .width(84.dp)
-                                .fillMaxHeight()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                IconButton(
-                                    onClick = { onToggleVisibility(layer.id) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = "Toggle Layer Visibility",
-                                        tint = if (layer.isVisible) Color.White else TextMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(layer.badgeColor.copy(alpha = 0.9f))
-                                        .clickable { onSelectLayer(layer.id) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = layer.icon,
-                                        contentDescription = layer.name,
-                                        tint = Color(0xFF10131C),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        }
 
-                        Spacer(Modifier.width(8.dp))
-
-                        // Right Cyan Layer Bar with Keyframe Diamonds
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable { onSelectLayer(layer.id) }
-                                .testTag("timeline_layer_${layer.id}")
-                        ) {
-                            val startFrac = (layer.startSec / dur).coerceIn(0f, 0.95f)
-                            val endFrac = (layer.endSec / dur).coerceIn(startFrac + 0.05f, 1f)
-                            val barLeft = maxWidth * startFrac
-                            val barWidth = (maxWidth * (endFrac - startFrac)).coerceAtLeast(64.dp)
-
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = barLeft)
-                                    .width(barWidth)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                if (layer.isVisible) layer.barColor else Color(0xFF33394D),
-                                                if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
-                                            )
-                                        )
-                                    )
-                                    .padding(horizontal = 10.dp)
-                            ) {
-                                Text(
-                                    text = layer.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (layer.isVisible) Color(0xFF0A1118) else TextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .padding(end = 24.dp)
-                                )
-                                Icon(
-                                    imageVector = Icons.Default.DragHandle,
-                                    contentDescription = null,
-                                    tint = Color(0xFF142129),
-                                    modifier = Modifier.align(Alignment.CenterEnd).size(18.dp)
-                                )
-
-                                // Keyframe dots for recorded character activity
-                                layer.keyframeTimes.forEach { kt ->
-                                    val rel = ((kt - layer.startSec) / (layer.endSec - layer.startSec).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = (barWidth - 10.dp) * rel)
-                                            .align(Alignment.BottomStart)
-                                            .padding(bottom = 3.dp)
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                    )
-                                }
-                            }
-                        }
-                    }
+            // 2. Audio / Voice / BGM Tracks with Waveforms
+            if (project.audioTracks.isEmpty()) {
+                item(key = "audio_empty_lane") {
+                    QuickAddLaneRow(
+                        icon = Icons.Default.MusicNote,
+                        badgeColor = Color(0xFFFF3E7F),
+                        label = "+ Record Voice / Voice Changer / BGM",
+                        onClick = onOpenAudioStudio,
+                        testTag = "timeline_quick_audio_btn"
+                    )
                 }
+            } else {
+                items(project.audioTracks, key = { "aud_${it.id}" }) { aud ->
+                    AudioTrackTimelineRow(
+                        track = aud,
+                        projectDuration = dur,
+                        isSelected = selectedLayerId == aud.id,
+                        onSelect = { onSelectLayer(aud.id) },
+                        onToggleVisibility = { onToggleVisibility(aud.id) },
+                        onToggleLock = { onToggleLock(aud.id) },
+                        onMoveClip = onMoveClip,
+                        onResizeLeft = onResizeLeft,
+                        onResizeRight = onResizeRight
+                    )
+                }
+            }
 
-                // Scene cuts & Audio tracks summary row at bottom of timeline
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            color = Color(0xFF1E2436),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.5f)),
-                            modifier = Modifier.clickable(onClick = onOpenScenePicker).testTag("add_scene_cut_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("Scene (${project.sceneKeyframes.size})", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
-                            }
-                        }
-                        project.audioTracks.forEach { aud ->
-                            Surface(
-                                color = CyanSecondary.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, CyanSecondary.copy(alpha = 0.5f))
-                            ) {
-                                Text(
-                                    text = "♪ ${aud.title.take(20)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CyanSecondary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            // 3. Text & Auto-Caption Tracks (Hindi / English)
+            if (project.textOverlays.isEmpty()) {
+                item(key = "text_empty_lane") {
+                    QuickAddLaneRow(
+                        icon = Icons.Default.TextFields,
+                        badgeColor = Color(0xFFECA118),
+                        label = "+ Add Text / Hindi-English Auto-Caption",
+                        onClick = onOpenTextEditor,
+                        testTag = "timeline_quick_text_btn"
+                    )
+                }
+            } else {
+                items(project.textOverlays, key = { "txt_${it.id}" }) { txt ->
+                    TextTrackTimelineRow(
+                        item = txt,
+                        projectDuration = dur,
+                        isSelected = selectedLayerId == txt.id,
+                        onSelect = { onSelectLayer(txt.id) },
+                        onToggleVisibility = { onToggleVisibility(txt.id) },
+                        onToggleLock = { onToggleLock(txt.id) },
+                        onMoveClip = onMoveClip,
+                        onResizeLeft = onResizeLeft,
+                        onResizeRight = onResizeRight
+                    )
+                }
+            }
+
+            // 4. Characters, Chroma PNG Sheets, Shapes & Props
+            items(layers, key = { it.id }) { layer ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TrackHeaderPill(
+                        isVisible = layer.isVisible,
+                        isLocked = layer.isLocked,
+                        badgeColor = layer.badgeColor,
+                        icon = layer.icon,
+                        onToggleVisibility = { onToggleVisibility(layer.id) },
+                        onToggleLock = { onToggleLock(layer.id) },
+                        onBadgeClick = { onSelectLayer(layer.id) },
+                        testTagPrefix = "layer_${layer.id}"
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        DraggableClipSpan(
+                            clipId = layer.id,
+                            startSec = layer.startSec,
+                            endSec = layer.endSec,
+                            projectDuration = dur,
+                            maxTrackWidth = maxWidth,
+                            isSelected = selectedLayerId == layer.id,
+                            isVisible = layer.isVisible,
+                            isLocked = layer.isLocked,
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    if (layer.isVisible) layer.barColor else Color(0xFF33394D),
+                                    if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
                                 )
-                            }
-                        }
+                            ),
+                            borderColor = layer.barColor.copy(alpha = 0.8f),
+                            label = layer.name,
+                            labelColor = Color(0xFF0A1118),
+                            keyframeTimes = layer.keyframeTimes,
+                            onSelect = { onSelectLayer(layer.id) },
+                            onMoveClip = onMoveClip,
+                            onResizeLeft = onResizeLeft,
+                            onResizeRight = onResizeRight
+                        )
                     }
                 }
             }
         }
 
-        // Vertical White Playhead Line running cleanly down the right track column
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(start = 100.dp, end = 8.dp)) {
+        // Continuous Vertical White Playhead Line spanning ALL tracks cleanly
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 112.dp, end = 8.dp)
+        ) {
             val lineX = maxWidth * playFrac
             Box(
                 modifier = Modifier
                     .offset(x = lineX)
                     .width(2.dp)
                     .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.85f))
+                    .background(Color.White.copy(alpha = 0.88f))
             )
+        }
+    }
+}
+
+@Composable
+private fun QuickAddLaneRow(
+    icon: ImageVector,
+    badgeColor: Color,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            color = Color(0xFF212434),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.width(96.dp).fillMaxHeight().clickable(onClick = onClick)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            color = badgeColor.copy(alpha = 0.10f),
+            shape = RoundedCornerShape(7.dp),
+            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(onClick = onClick)
+                .testTag(testTag)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(label, fontSize = 11.sp, color = badgeColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -786,15 +917,21 @@ private fun SelectedLayerControlPanel(
     vectorChar: CharacterLayer?,
     shape: ShapeLayer?,
     prop: PropLayer?,
+    selectedScene: SceneKeyframe?,
+    selectedText: TextOverlayItem?,
+    selectedAudio: AudioTrackItem?,
+    isChangingVoice: Boolean,
     projectDuration: Float,
     playheadSec: Float,
     selectedTool: SelectedLayerTool,
     editTarget: KeyframeEditTarget,
     onBackToAllLayers: () -> Unit,
     onToggleVisibility: () -> Unit,
+    onToggleLock: () -> Unit,
     onSelectTool: (SelectedLayerTool) -> Unit,
     onOpenDuration: () -> Unit,
     onTrimLeft: () -> Unit,
+    onSplitAtPlayhead: () -> Unit,
     onRecordKeyframe: () -> Unit,
     onTrimRight: () -> Unit,
     onDuplicate: () -> Unit,
@@ -802,57 +939,48 @@ private fun SelectedLayerControlPanel(
     onBringFront: () -> Unit,
     onSendBack: () -> Unit,
     onClearRec: () -> Unit,
+    onOpenScenePicker: () -> Unit,
+    onOpenTextEditor: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
     onOpenInspector: () -> Unit,
     onToggleEditTarget: (KeyframeEditTarget) -> Unit,
     onUpdateSprite: ((SpriteCharacterLayer) -> SpriteCharacterLayer) -> Unit,
     onUpdateVectorChar: ((CharacterLayer) -> CharacterLayer) -> Unit,
     onUpdateShape: ((ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateProp: ((PropLayer) -> PropLayer) -> Unit,
+    onResizeClipRight: (String, Float) -> Unit,
+    onRemoveSceneCut: (String) -> Unit,
+    onUpdateTextOverlay: (String, (TextOverlayItem) -> TextOverlayItem) -> Unit,
+    onDeleteTextOverlay: (String) -> Unit,
+    onSetTrackVolume: (Boolean, Float) -> Unit,
+    onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
+    onRemoveAudioTrack: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xFF141622))
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Screenshot-3 Layer Bar Row with '<' Back to All Layers button
+        // Header Row with Visibility, Lock, '< Back to All Layers', and Colored Clip Bar
         Row(
             modifier = Modifier.fillMaxWidth().height(36.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                color = Color(0xFF212434),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.height(34.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onToggleVisibility, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = "Visibility",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(layer.badgeColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(layer.icon, contentDescription = null, tint = Color.Black, modifier = Modifier.size(12.dp))
-                    }
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-
+            TrackHeaderPill(
+                isVisible = layer.isVisible,
+                isLocked = layer.isLocked,
+                badgeColor = layer.badgeColor,
+                icon = layer.icon,
+                onToggleVisibility = onToggleVisibility,
+                onToggleLock = onToggleLock,
+                onBadgeClick = onBackToAllLayers,
+                testTagPrefix = "sel_header"
+            )
+            Spacer(Modifier.width(6.dp))
             Surface(
                 color = Color(0xFF2C3147),
                 shape = CircleShape,
@@ -870,9 +998,7 @@ private fun SelectedLayerControlPanel(
                     )
                 }
             }
-
-            Spacer(Modifier.width(8.dp))
-
+            Spacer(Modifier.width(6.dp))
             Surface(
                 color = layer.barColor,
                 shape = RoundedCornerShape(6.dp),
@@ -884,7 +1010,7 @@ private fun SelectedLayerControlPanel(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${layer.name} (${layer.keyframeTimes.size} kf)",
+                        text = if (layer.keyframeTimes.isNotEmpty()) "${layer.name} (${layer.keyframeTimes.size} kf)" else layer.name,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color(0xFF0A1118),
                         maxLines = 1,
@@ -892,7 +1018,7 @@ private fun SelectedLayerControlPanel(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${layer.startSec.toInt()}s-${layer.endSec.toInt()}s",
+                        text = "${String.format("%.1f", layer.startSec)}s-${String.format("%.1f", layer.endSec)}s",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF142129)
                     )
@@ -900,7 +1026,32 @@ private fun SelectedLayerControlPanel(
             }
         }
 
-        // Expandable Inline Tool Tray when a tile is selected (Pose, Rig Arrange, Lip-Sync/Hand, Move/Scale, Color/Opacity)
+        if (selectedScene != null || selectedText != null || selectedAudio != null) {
+            SelectedNonObjectClipInspector(
+                selectedScene = selectedScene,
+                selectedText = selectedText,
+                selectedAudio = selectedAudio,
+                isChangingVoice = isChangingVoice,
+                onTrimLeft = onTrimLeft,
+                onSplitAtPlayhead = onSplitAtPlayhead,
+                onTrimRight = onTrimRight,
+                onToggleLock = onToggleLock,
+                onToggleVisibility = onToggleVisibility,
+                onOpenScenePicker = onOpenScenePicker,
+                onResizeSceneDuration = onResizeClipRight,
+                onRemoveSceneCut = onRemoveSceneCut,
+                onUpdateTextOverlay = onUpdateTextOverlay,
+                onOpenTextEditor = onOpenTextEditor,
+                onDeleteTextOverlay = onDeleteTextOverlay,
+                onSetTrackVolume = onSetTrackVolume,
+                onApplyVoicePreset = onApplyVoicePreset,
+                onOpenAudioStudio = onOpenAudioStudio,
+                onRemoveAudioTrack = onRemoveAudioTrack
+            )
+            return@Column
+        }
+
+        // Expandable Inline Tool Tray for Characters / Chroma PNG / Shapes / Props
         if (selectedTool != SelectedLayerTool.NONE) {
             SelectedToolInlineEditor(
                 selectedTool = selectedTool,
@@ -923,10 +1074,10 @@ private fun SelectedLayerControlPanel(
             )
         }
 
-        // Top Strip of Dark Mini Tool Buttons (Duration, Trim L, +Key, Flip, Trim R, Speak/Vis)
+        // Top Strip of Dark Mini Tool Buttons (Duration, Trim L, Split, +Key, Flip, Trim R, Speak/Vis)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             TopMiniActionTile(
                 icon = Icons.Default.Speed,
@@ -941,9 +1092,16 @@ private fun SelectedLayerControlPanel(
                 modifier = Modifier.weight(1f)
             )
             TopMiniActionTile(
+                icon = Icons.Default.ContentCut,
+                label = "Split",
+                accent = CyanSecondary,
+                onClick = onSplitAtPlayhead,
+                modifier = Modifier.weight(1f)
+            )
+            TopMiniActionTile(
                 icon = Icons.Default.BookmarkAdd,
                 label = if (layer.keyframeTimes.isEmpty()) "+Key" else "+Key(${layer.keyframeTimes.size})",
-                accent = CyanSecondary,
+                accent = EmeraldSuccess,
                 onClick = onRecordKeyframe,
                 modifier = Modifier.weight(1f)
             )
@@ -987,7 +1145,7 @@ private fun SelectedLayerControlPanel(
             )
         }
 
-        // 2-Row Dark Action Grid (adapts cleanly to Chroma PNG / Vector Char / Shape / Prop)
+        // 2-Row Dark Action Grid
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1175,19 +1333,9 @@ private fun SelectedToolInlineEditor(
                                             else -> null
                                         }
                                         if (spriteChar != null) {
-                                            onUpdateSprite {
-                                                it.copy(
-                                                    pose = pose,
-                                                    isSpeaking = nextSpeak ?: it.isSpeaking
-                                                )
-                                            }
+                                            onUpdateSprite { it.copy(pose = pose, isSpeaking = nextSpeak ?: it.isSpeaking) }
                                         } else {
-                                            onUpdateVectorChar {
-                                                it.copy(
-                                                    pose = pose,
-                                                    isSpeaking = nextSpeak ?: it.isSpeaking
-                                                )
-                                            }
+                                            onUpdateVectorChar { it.copy(pose = pose, isSpeaking = nextSpeak ?: it.isSpeaking) }
                                         }
                                     },
                                     label = { Text(pose.label, style = MaterialTheme.typography.labelSmall) },
@@ -1206,9 +1354,7 @@ private fun SelectedToolInlineEditor(
                 SelectedLayerTool.RIG_ARRANGE -> {
                     if (spriteChar != null) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Row(
@@ -1216,11 +1362,7 @@ private fun SelectedToolInlineEditor(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    "Rig Joint Setup (Align Head / Arms / Legs)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AmberTertiary
-                                )
+                                Text("Rig Joint Setup (Align Head / Arms / Legs)", style = MaterialTheme.typography.labelSmall, color = AmberTertiary)
                                 TextButton(
                                     onClick = {
                                         onUpdateSprite {
@@ -1318,8 +1460,6 @@ private fun SelectedToolInlineEditor(
                                 )
                             }
                         }
-                    } else {
-                        Text("Select a Character layer for Lip-Sync & Hand props", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
                 }
 
@@ -1392,7 +1532,7 @@ private fun SelectedToolInlineEditor(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            "Keyframes: $keyframeCount • Scrub timeline, then drag/scale/rotate or tap +Key",
+                            "Keyframes: $keyframeCount • Scrub timeline, drag/scale/rotate or tap +Key",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldSuccess,
                             modifier = Modifier.weight(1f)
@@ -1574,7 +1714,7 @@ private fun ActionGridTile(
         shape = RoundedCornerShape(10.dp),
         border = if (selected) BorderStroke(1.dp, accent) else null,
         modifier = modifier
-            .height(54.dp)
+            .height(52.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
@@ -1583,7 +1723,7 @@ private fun ActionGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = label, tint = if (selected) accent else Color.White, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = label, tint = if (selected) accent else Color.White, modifier = Modifier.size(19.dp))
             Spacer(Modifier.height(3.dp))
             Text(
                 text = label,

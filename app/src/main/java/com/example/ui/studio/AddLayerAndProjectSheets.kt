@@ -82,6 +82,7 @@ import com.example.model.AspectRatioMode
 import com.example.model.BuiltInPropItem
 import com.example.model.BuiltInVectorScene
 import com.example.model.CharacterTemplate
+import com.example.model.ProjectCategory
 import com.example.model.StageBgPreset
 import com.example.model.StudioProject
 import com.example.model.VectorShapeKind
@@ -525,13 +526,20 @@ private fun ShapePreviewGlyph(
 @Composable
 fun NewProjectModalContent(
     defaultTitle: String,
-    onCreateProject: (String, AspectRatioMode, Int, StageBgPreset) -> Unit,
+    initialCategory: ProjectCategory = ProjectCategory.CARTOON_STORY,
+    onCreateProject: (String, ProjectCategory, AspectRatioMode, Int, StageBgPreset) -> Unit,
     onDismiss: () -> Unit
 ) {
     var title by remember { mutableStateOf(defaultTitle) }
-    var aspect by remember { mutableStateOf(AspectRatioMode.VERTICAL_9_16) }
+    var category by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var aspect by remember(initialCategory) { mutableStateOf(initialCategory.defaultAspect) }
     var fps by remember { mutableIntStateOf(30) }
-    var bgPreset by remember { mutableStateOf(StageBgPreset.VECTOR_SCENE) }
+    var bgPreset by remember(initialCategory) {
+        mutableStateOf(
+            if (initialCategory == ProjectCategory.GREEN_SCREEN) StageBgPreset.CHROMA_GREEN
+            else StageBgPreset.VECTOR_SCENE
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -541,7 +549,7 @@ fun NewProjectModalContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Segmented Pill Header (PROJECT | ELEMENT style)
+        // Segmented Pill Header (PROJECT | CHROMA STUDIO)
         Surface(
             color = StudioSurfaceElevated,
             shape = RoundedCornerShape(14.dp),
@@ -554,7 +562,7 @@ fun NewProjectModalContent(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = "PROJECT",
+                        text = "NEW PROJECT",
                         color = Color(0xFF00D67D),
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -566,7 +574,7 @@ fun NewProjectModalContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "CHROMA STUDIO",
+                        text = "VIDEO STUDIO",
                         color = TextSecondary,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(vertical = 10.dp)
@@ -590,7 +598,26 @@ fun NewProjectModalContent(
             modifier = Modifier.fillMaxWidth().testTag("new_project_title_input")
         )
 
-        Text("Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = Color.White)
+        Text("Project Category", style = MaterialTheme.typography.titleSmall, color = Color.White)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ProjectCategory.entries.forEach { cat ->
+                val selected = category == cat
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        category = cat
+                        aspect = cat.defaultAspect
+                        if (cat == ProjectCategory.GREEN_SCREEN) bgPreset = StageBgPreset.CHROMA_GREEN
+                    },
+                    label = { Text(cat.label) }
+                )
+            }
+        }
+
+        Text("Screen Size & Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = Color.White)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -599,21 +626,27 @@ fun NewProjectModalContent(
                 val selected = aspect == ratio
                 Surface(
                     color = if (selected) Color(0xFF00E676) else StudioSurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.5.dp, if (selected) Color(0xFF00E676) else StudioBorder),
                     modifier = Modifier
-                        .height(54.dp)
+                        .height(60.dp)
                         .clickable { aspect = ratio }
                         .testTag("aspect_card_${ratio.name}")
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier.padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
                             text = ratio.shortLabel,
                             color = if (selected) Color.Black else Color.White,
                             fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${ratio.widthPx}×${ratio.heightPx}",
+                            fontSize = 10.sp,
+                            color = if (selected) Color(0xFF102018) else TextSecondary
                         )
                     }
                 }
@@ -687,7 +720,7 @@ fun NewProjectModalContent(
         Spacer(Modifier.height(4.dp))
 
         Button(
-            onClick = { onCreateProject(title, aspect, fps, bgPreset) },
+            onClick = { onCreateProject(title, category, aspect, fps, bgPreset) },
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color(0xFF00D67D),
                 contentColor = Color.Black

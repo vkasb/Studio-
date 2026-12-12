@@ -15,6 +15,34 @@ enum class AspectRatioMode(
     CLASSIC_4_3(1440, 1080, "4:3 Classic", "4:3")
 }
 
+enum class ProjectCategory(val label: String, val defaultAspect: AspectRatioMode, val defaultSceneId: String) {
+    CARTOON_STORY("Cartoon Story", AspectRatioMode.HORIZONTAL_16_9, "royal_darbar"),
+    REELS_SHORTS("Reels & Shorts", AspectRatioMode.VERTICAL_9_16, "village_dawn"),
+    MORAL_KAHANI("Moral Kahani", AspectRatioMode.HORIZONTAL_16_9, "mustard_farm"),
+    YOUTUBE_EXPLAINER("YouTube Video", AspectRatioMode.HORIZONTAL_16_9, "newsroom_studio"),
+    GREEN_SCREEN("Green Screen", AspectRatioMode.VERTICAL_9_16, "village_dawn")
+}
+
+enum class ExportResolutionPreset(val label: String, val shortEdgePx: Int) {
+    SD_480P("480p Fast", 480),
+    HD_720P("720p HD", 720),
+    FHD_1080P("1080p Full HD", 1080)
+}
+
+enum class VoiceChangerPreset(
+    val label: String,
+    val pitchFactor: Float,
+    val description: String
+) {
+    NORMAL("Normal", 1.0f, "Original voice"),
+    CHILD("Baccha", 1.38f, "Cute kid voice"),
+    FEMALE("Ladki / Ladies", 1.22f, "Bright female tone"),
+    ELDERLY("Budha", 0.88f, "Elderly shaky tone"),
+    DEMON("Rakshas", 0.68f, "Deep monster growl"),
+    ROBOT("Robot", 1.0f, "Metallic AI robot"),
+    CARTOON("Cartoon", 1.56f, "Playful chipmunk")
+}
+
 enum class StageBgPreset(val label: String, val colorHex: Long) {
     LIGHT_GREY("Light Grey", 0xFFE6E6E6),
     DARK_VOID("Dark Slate", 0xFF141622),
@@ -221,6 +249,7 @@ data class CharacterLayer(
     val isSpeaking: Boolean = true,
     val smoothMotion: Boolean = true,
     val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
@@ -244,6 +273,7 @@ data class SpriteCharacterLayer(
     val isSpeaking: Boolean = true,
     val smoothMotion: Boolean = true,
     val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
     val headOffsetX: Float = 0f,
     val headOffsetY: Float = 0f,
@@ -286,6 +316,7 @@ data class ShapeLayer(
     val opacity: Float = 1.0f,
     val zOrder: Int = 1,
     val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -313,6 +344,7 @@ data class PropLayer(
     val smoothMotion: Boolean = true,
     val zOrder: Int = 2,
     val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
@@ -321,15 +353,19 @@ data class PropLayer(
 data class SceneKeyframe(
     val id: String,
     val timestampSec: Float = 0f,
+    val durationSec: Float = 15f,
     val backgroundMode: BackgroundMode = BackgroundMode.VECTOR_SCENE,
     val vectorSceneId: String = "village_dawn",
     val solidColorHex: Long = 0xFFE6E6E6,
     val imagePath: String? = null,
-    val label: String = "Scene 1"
+    val label: String = "Scene 1",
+    val isVisible: Boolean = true,
+    val isLocked: Boolean = false
 )
 
 enum class TextTrackType(val label: String) {
     HEADLINE_BANNER("Top Headline Banner"),
+    CENTER_CAPTION("Center Caption"),
     DIALOGUE_SUBTITLE("Dialogue Subtitle"),
     BOTTOM_WATERMARK("Bottom Watermark")
 }
@@ -344,13 +380,16 @@ data class TextOverlayItem(
     val textColorHex: Long = 0xFFFFFFFF,
     val bgColorHex: Long = 0xCC11131A,
     val fontSizeSp: Float = 20f,
-    val isVisible: Boolean = true
+    val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
+    val isAutoCaption: Boolean = false
 )
 
 enum class AudioSourceType(val label: String) {
     TTS_OFFLINE("Offline Device TTS"),
     TTS_GEMINI("Gemini / Google TTS"),
     TTS_CUSTOM_API("Custom API Audio"),
+    VOICE_RECORDING("Mic Voice Recording"),
     VOICEOVER_FILE("Voiceover File"),
     ONLINE_BGM("Copyright-Free BGM"),
     LOCAL_BGM("Local Audio BGM")
@@ -362,11 +401,15 @@ data class AudioTrackItem(
     val title: String,
     val sourceType: AudioSourceType,
     val filePath: String,
+    val rawFilePath: String? = null,
+    val voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
     val startTimeSec: Float = 0f,
     val durationSec: Float = 10f,
     val volume: Float = 1.0f,
     val isBgm: Boolean = false,
-    val isVisible: Boolean = true
+    val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
+    val waveformPeaks: List<Float> = emptyList()
 )
 
 enum class TtsEngineMode(val label: String, val subtitle: String) {
@@ -437,6 +480,7 @@ enum class ExportFormat(
 data class StudioProject(
     val id: String,
     val title: String,
+    val category: ProjectCategory = ProjectCategory.CARTOON_STORY,
     val aspectRatio: AspectRatioMode = AspectRatioMode.VERTICAL_9_16,
     val fps: Int = 30,
     val bgPreset: StageBgPreset = StageBgPreset.VECTOR_SCENE,
@@ -449,7 +493,7 @@ data class StudioProject(
     val characters: List<CharacterLayer> = emptyList(),
     val shapes: List<ShapeLayer> = emptyList(),
     val props: List<PropLayer> = emptyList(),
-    val sceneKeyframes: List<SceneKeyframe> = listOf(SceneKeyframe(id = "scene_0", timestampSec = 0f)),
+    val sceneKeyframes: List<SceneKeyframe> = listOf(SceneKeyframe(id = "scene_0", timestampSec = 0f, durationSec = 15f)),
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val audioTracks: List<AudioTrackItem> = emptyList(),
     val scriptText: String = "",

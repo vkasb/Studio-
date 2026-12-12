@@ -47,6 +47,9 @@ class VideoExporter(private val context: Context) {
         format: ExportFormat,
         playheadSec: Float,
         audioEnvelope: FloatArray,
+        exportAspect: com.example.model.AspectRatioMode = project.aspectRatio,
+        exportResolution: com.example.model.ExportResolutionPreset = com.example.model.ExportResolutionPreset.FHD_1080P,
+        exportFps: Int = project.fps,
         onProgress: (Float, String) -> Unit
     ): Result<ExportResult> = withContext(Dispatchers.Default) {
         runCatching {
@@ -55,24 +58,27 @@ class VideoExporter(private val context: Context) {
             val fileName = "${safeTitle}_$timestamp.${format.extension}"
             val tempOut = File(exportDir, fileName)
 
+            val renderProject = project.copy(aspectRatio = exportAspect, fps = exportFps.coerceIn(12, 60))
+            val (targetW, targetH) = computeExportDimensions(exportAspect, exportResolution)
+
             when (format) {
                 ExportFormat.MP4_H264_AAC -> {
-                    exportMp4Video(project, tempOut, audioEnvelope, onProgress)
+                    exportMp4Video(renderProject, targetW, targetH, renderProject.fps, exportResolution, tempOut, audioEnvelope, onProgress)
                 }
                 ExportFormat.WEBM_VP8 -> {
-                    exportWebmVideo(project, tempOut, audioEnvelope, onProgress)
+                    exportWebmVideo(renderProject, targetW, targetH, renderProject.fps, tempOut, audioEnvelope, onProgress)
                 }
                 ExportFormat.PNG_SEQUENCE_ZIP -> {
-                    exportPngSequenceZip(project, tempOut, audioEnvelope, onProgress)
+                    exportPngSequenceZip(renderProject, targetW, targetH, tempOut, audioEnvelope, onProgress)
                 }
                 ExportFormat.PNG_SINGLE_FRAME -> {
-                    exportSinglePngFrame(project, tempOut, playheadSec, audioEnvelope, onProgress)
+                    exportSinglePngFrame(renderProject, targetW, targetH, tempOut, playheadSec, audioEnvelope, onProgress)
                 }
                 ExportFormat.AUDIO_M4A_AAC -> {
-                    exportAudioM4a(project, tempOut, onProgress)
+                    exportAudioM4a(renderProject, tempOut, onProgress)
                 }
                 ExportFormat.AUDIO_WAV_PCM -> {
-                    exportAudioWav(project, tempOut, onProgress)
+                    exportAudioWav(renderProject, tempOut, onProgress)
                 }
             }
 
@@ -95,16 +101,30 @@ class VideoExporter(private val context: Context) {
         }
     }
 
+    private fun computeExportDimensions(
+        aspect: com.example.model.AspectRatioMode,
+        resolution: com.example.model.ExportResolutionPreset
+    ): Pair<Int, Int> {
+        val baseW = aspect.widthPx.toFloat()
+        val baseH = aspect.heightPx.toFloat()
+        val shortEdge = minOf(baseW, baseH).coerceAtLeast(1f)
+        val scale = resolution.shortEdgePx.toFloat() / shortEdge
+        val w = (((baseW * scale).toInt() + 8) / 16 * 16).coerceAtLeast(256)
+        val h = (((baseH * scale).toInt() + 8) / 16 * 16).coerceAtLeast(256)
+        return w to h
+    }
+
     private fun exportMp4Video(
         project: StudioProject,
+        width: Int,
+        height: Int,
+        fps: Int,
+        resolution: com.example.model.ExportResolutionPreset,
         outFile: File,
         audioEnvelope: FloatArray,
         onProgress: (Float, String) -> Unit
     ) {
-        val width = project.aspectRatio.widthPx
-        val height = project.aspectRatio.heightPx
-        val fps = 30
-        val totalFrames = (project.durationSec * fps).toInt().coerceAtLeast(30)
+        val totalFrames = (project.durationSec * fps).toInt().coerceAtLeast(fps)
 
         onProgress(0.05f, "Mixing audio tracks...")
         val mixedPcm = mixProjectAudioPcm(project, sampleRate = 44100)
@@ -220,7 +240,7 @@ class VideoExporter(private val context: Context) {
 
                 if (frame % 3 == 0) {
                     val progress = 0.08f + 0.65f * (frame.toFloat() / totalFrames)
-                    onProgress(progress, "Rendering frame ${frame + 1} / $totalFrames (1080p @ 30fps)")
+                    onProgress(progress, "Rendering frame ${frame + 1} / $totalFrames (${resolution.label} @ ${fps}fps)")
                 }
             }
 
@@ -288,14 +308,14 @@ class VideoExporter(private val context: Context) {
 
     private fun exportWebmVideo(
         project: StudioProject,
+        width: Int,
+        height: Int,
+        fps: Int,
         outFile: File,
         audioEnvelope: FloatArray,
         onProgress: (Float, String) -> Unit
     ) {
-        val width = project.aspectRatio.widthPx
-        val height = project.aspectRatio.heightPx
-        val fps = 30
-        val totalFrames = (project.durationSec * fps).toInt().coerceAtLeast(30)
+        val totalFrames = (project.durationSec * fps).toInt().coerceAtLeast(fps)
 
         val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_VP8, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -405,12 +425,12 @@ class VideoExporter(private val context: Context) {
 
     private fun exportPngSequenceZip(
         project: StudioProject,
+        width: Int,
+        height: Int,
         outFile: File,
         audioEnvelope: FloatArray,
         onProgress: (Float, String) -> Unit
     ) {
-        val width = project.aspectRatio.widthPx
-        val height = project.aspectRatio.heightPx
         val fps = 15 // 15fps crisp frame sequence keeps ZIP manageable while smooth
         val totalFrames = (project.durationSec * fps).toInt().coerceAtLeast(15)
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -441,14 +461,14 @@ class VideoExporter(private val context: Context) {
 
     private fun exportSinglePngFrame(
         project: StudioProject,
+        width: Int,
+        height: Int,
         outFile: File,
         playheadSec: Float,
         audioEnvelope: FloatArray,
         onProgress: (Float, String) -> Unit
     ) {
-        onProgress(0.3f, "Rendering 1080p PNG snapshot...")
-        val width = project.aspectRatio.widthPx
-        val height = project.aspectRatio.heightPx
+        onProgress(0.3f, "Rendering ${width}x${height} PNG snapshot...")
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val envIdx = (playheadSec * 30f).toInt()
@@ -536,19 +556,22 @@ class VideoExporter(private val context: Context) {
         val mix = FloatArray(totalSamples)
 
         for (track in project.audioTracks) {
-            if (track.filePath.isBlank() || !File(track.filePath).exists()) continue
+            if (!track.isVisible || track.filePath.isBlank() || !File(track.filePath).exists()) continue
             val trackPcm = AudioMixerAndTtsEngine.decodeAudioToMonoPcm(track.filePath, sampleRate)
             if (trackPcm.isEmpty()) continue
             val startSample = (track.startTimeSec * sampleRate).toInt().coerceAtLeast(0)
+            val maxSamples = (track.durationSec * sampleRate).toInt().coerceAtLeast(1)
             val vol = track.volume.coerceIn(0f, 1.5f)
 
             if (track.isBgm) {
-                for (i in startSample until totalSamples) {
+                val endSample = (startSample + maxSamples).coerceAtMost(totalSamples)
+                for (i in startSample until endSample) {
                     val srcIdx = (i - startSample) % trackPcm.size
                     mix[i] += trackPcm[srcIdx] * vol
                 }
             } else {
-                for (i in trackPcm.indices) {
+                val limit = minOf(trackPcm.size, maxSamples)
+                for (i in 0 until limit) {
                     val dstIdx = startSample + i
                     if (dstIdx >= totalSamples) break
                     mix[dstIdx] += trackPcm[i] * vol

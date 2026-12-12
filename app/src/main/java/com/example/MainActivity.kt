@@ -8,12 +8,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
@@ -59,12 +57,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.engine.ChromaToonsSpriteRig
+import com.example.model.CharacterPose
+import com.example.model.ChromaHandPose
+import com.example.model.ProjectCategory
 import com.example.ui.studio.AddLayerDrawerContent
 import com.example.ui.studio.ApiKeysHubSheetContent
 import com.example.ui.studio.AudioAndTtsSheetContent
@@ -75,6 +75,7 @@ import com.example.ui.studio.NewProjectModalContent
 import com.example.ui.studio.OnlineMediaSearchSheetContent
 import com.example.ui.studio.ProjectsManagerSheetContent
 import com.example.ui.studio.ScenesAndPropsSheetContent
+import com.example.ui.studio.StudioHomeScreen
 import com.example.ui.studio.StudioStageCanvas
 import com.example.ui.studio.TextOverlaySheetContent
 import com.example.ui.studio.TimelineEditorPanel
@@ -82,9 +83,6 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.VectorStudioTheme
-import com.example.engine.ChromaToonsSpriteRig
-import com.example.model.CharacterPose
-import com.example.model.ChromaHandPose
 import com.example.viewmodel.StudioSheetTab
 import com.example.viewmodel.StudioViewModel
 
@@ -103,12 +101,18 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
+    val showHomeScreen by vm.showHomeScreen.collectAsStateWithLifecycle()
+    val pendingProjectCategory by vm.pendingProjectCategory.collectAsStateWithLifecycle()
     val project by vm.project.collectAsStateWithLifecycle()
     val canUndo by vm.canUndo.collectAsStateWithLifecycle()
     val canRedo by vm.canRedo.collectAsStateWithLifecycle()
     val playheadSec by vm.playheadSec.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
     val isRecordingActivity by vm.isRecordingActivity.collectAsStateWithLifecycle()
+    val isRecordingMic by vm.isRecordingMic.collectAsStateWithLifecycle()
+    val micRecordSec by vm.micRecordSec.collectAsStateWithLifecycle()
+    val isChangingVoice by vm.isChangingVoice.collectAsStateWithLifecycle()
+    val magnetSnapEnabled by vm.magnetSnapEnabled.collectAsStateWithLifecycle()
     val selectedLayerId by vm.selectedLayerId.collectAsStateWithLifecycle()
     val selectedLayerTool by vm.selectedLayerTool.collectAsStateWithLifecycle()
     val keyframeTarget by vm.keyframeEditTarget.collectAsStateWithLifecycle()
@@ -134,6 +138,78 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     var showMotionInspectorDialog by remember { mutableStateOf(false) }
     var previewAnimSec by remember { mutableFloatStateOf(0f) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMsg) {
+        if (!toastMsg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toastMsg!!)
+            vm.clearToast()
+        }
+    }
+
+    if (showHomeScreen) {
+        if (activeSheet != StudioSheetTab.NONE) {
+            BackHandler { vm.closeSheet() }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            StudioHomeScreen(
+                currentProject = project,
+                savedProjects = savedProjects,
+                onCreateNewWithCategory = { cat -> vm.openNewProjectDialog(cat) },
+                onOpenProject = vm::enterEditorWithProject,
+                onDuplicateProject = vm::duplicateProject,
+                onDeleteProject = vm::deleteProject,
+                onOpenApiHub = { vm.openSheet(StudioSheetTab.API_HUB) }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(12.dp)
+            )
+            if (activeSheet != StudioSheetTab.NONE) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = vm::closeSheet,
+                    sheetState = sheetState,
+                    containerColor = Color(0xFF191D2C),
+                    dragHandle = null
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.84f)
+                    ) {
+                        StudioSheetHostContent(
+                            activeSheet = activeSheet,
+                            pendingProjectCategory = pendingProjectCategory,
+                            vm = vm,
+                            project = project,
+                            apiSettings = apiSettings,
+                            ttsStatus = ttsStatus,
+                            isSynthesizingTts = isSynthesizingTts,
+                            isRecordingMic = isRecordingMic,
+                            micRecordSec = micRecordSec,
+                            isChangingVoice = isChangingVoice,
+                            apiTestStatus = apiTestStatus,
+                            onlineImages = onlineImages,
+                            onlineAudio = onlineAudio,
+                            isSearchingOnline = isSearchingOnline,
+                            downloadingId = downloadingId,
+                            previewingAudioUrl = previewingAudioUrl,
+                            cachedAssets = cachedAssets,
+                            savedProjects = savedProjects,
+                            isExporting = isExporting,
+                            exportProgress = exportProgress,
+                            exportStatus = exportStatus,
+                            lastExportResult = lastExportResult
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val hasLivePosePreview = remember(project.spriteCharacters, project.characters, playheadSec) {
         val staticPoses = setOf(
@@ -165,10 +241,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
         }
     }
 
-    LaunchedEffect(isPlaying, hasLivePosePreview, playheadSec) {
+    LaunchedEffect(isPlaying, hasLivePosePreview, isRecordingMic, playheadSec) {
         if (isPlaying) {
             previewAnimSec = playheadSec
-        } else if (hasLivePosePreview) {
+        } else if (hasLivePosePreview || isRecordingMic) {
             var lastNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
@@ -183,17 +259,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     }
     val effectiveAnimTimeSec = if (isPlaying) playheadSec else previewAnimSec
 
-    LaunchedEffect(toastMsg) {
-        if (!toastMsg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(toastMsg!!)
-            vm.clearToast()
-        }
-    }
-
     if (activeSheet != StudioSheetTab.NONE) {
         BackHandler { vm.closeSheet() }
     } else if (selectedLayerId != null) {
         BackHandler { vm.selectLayer(null) }
+    } else {
+        BackHandler { vm.openHomeScreen() }
     }
 
     val selectedSprite = remember(project.spriteCharacters, selectedLayerId) {
@@ -208,7 +279,23 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     val selectedProp = remember(project.props, selectedLayerId) {
         project.props.firstOrNull { it.id == selectedLayerId }
     }
-    val selectedLayerName = selectedSprite?.name ?: selectedChar?.name ?: selectedShape?.name ?: selectedProp?.name
+    val selectedScene = remember(project.sceneKeyframes, selectedLayerId) {
+        project.sceneKeyframes.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedText = remember(project.textOverlays, selectedLayerId) {
+        project.textOverlays.firstOrNull { it.id == selectedLayerId }
+    }
+    val selectedAudio = remember(project.audioTracks, selectedLayerId) {
+        project.audioTracks.firstOrNull { it.id == selectedLayerId }
+    }
+    val isStageObjectSelected = selectedSprite != null || selectedChar != null || selectedShape != null || selectedProp != null
+    val selectedClipName = selectedSprite?.name
+        ?: selectedChar?.name
+        ?: selectedShape?.name
+        ?: selectedProp?.name
+        ?: selectedScene?.let { "BG: ${it.label}" }
+        ?: selectedText?.let { "Text: ${it.text}" }
+        ?: selectedAudio?.title
 
     Scaffold(
         containerColor = Color(0xFF141622),
@@ -221,7 +308,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                     titleContentColor = Color.White
                 ),
                 navigationIcon = {
-                    if (selectedLayerName != null) {
+                    if (selectedClipName != null) {
                         IconButton(
                             onClick = { vm.selectLayer(null) },
                             modifier = Modifier.testTag("top_deselect_layer_btn")
@@ -234,12 +321,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         }
                     } else {
                         IconButton(
-                            onClick = { vm.openSheet(StudioSheetTab.PROJECTS) },
-                            modifier = Modifier.testTag("top_projects_btn")
+                            onClick = vm::openHomeScreen,
+                            modifier = Modifier.testTag("top_home_btn")
                         ) {
                             Icon(
-                                Icons.Default.FolderOpen,
-                                contentDescription = "Projects",
+                                Icons.Default.Home,
+                                contentDescription = "Home Screen",
                                 tint = Color.White
                             )
                         }
@@ -250,12 +337,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (selectedLayerName != null) showMotionInspectorDialog = true
+                                if (isStageObjectSelected) showMotionInspectorDialog = true
                                 else vm.openSheet(StudioSheetTab.PROJECTS)
                             }
                     ) {
                         Text(
-                            text = selectedLayerName ?: project.title,
+                            text = selectedClipName ?: project.title,
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             maxLines = 1,
@@ -269,12 +356,14 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                     }
                 },
                 actions = {
-                    if (selectedLayerName != null) {
-                        IconButton(
-                            onClick = vm::duplicateSelectedLayer,
-                            modifier = Modifier.testTag("top_duplicate_layer_btn")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate Layer", tint = Color.White)
+                    if (selectedClipName != null) {
+                        if (isStageObjectSelected || selectedText != null) {
+                            IconButton(
+                                onClick = vm::duplicateSelectedLayer,
+                                modifier = Modifier.testTag("top_duplicate_layer_btn")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate Layer", tint = Color.White)
+                            }
                         }
                         IconButton(
                             onClick = vm::deleteSelectedLayer,
@@ -282,13 +371,21 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         ) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Layer", tint = Color.White)
                         }
-                        IconButton(
-                            onClick = { showMotionInspectorDialog = true },
-                            modifier = Modifier.testTag("top_inspector_btn")
-                        ) {
-                            Icon(Icons.Default.MoreHoriz, contentDescription = "More Layer Options", tint = Color.White)
+                        if (isStageObjectSelected) {
+                            IconButton(
+                                onClick = { showMotionInspectorDialog = true },
+                                modifier = Modifier.testTag("top_inspector_btn")
+                            ) {
+                                Icon(Icons.Default.MoreHoriz, contentDescription = "More Layer Options", tint = Color.White)
+                            }
                         }
                     } else {
+                        IconButton(
+                            onClick = { vm.openSheet(StudioSheetTab.PROJECTS) },
+                            modifier = Modifier.testTag("top_projects_btn")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Projects", tint = Color.White)
+                        }
                         IconButton(
                             onClick = { vm.openSheet(StudioSheetTab.API_HUB) },
                             modifier = Modifier.testTag("top_api_hub_btn")
@@ -341,6 +438,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             playheadSec = playheadSec,
                             isPlaying = isPlaying,
                             isRecordingActivity = isRecordingActivity,
+                            isChangingVoice = isChangingVoice,
+                            magnetSnapEnabled = magnetSnapEnabled,
                             canUndo = canUndo,
                             canRedo = canRedo,
                             selectedLayerId = selectedLayerId,
@@ -351,6 +450,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onJumpStart = vm::jumpToStart,
                             onTogglePlay = vm::togglePlayPause,
                             onJumpEnd = vm::jumpToEnd,
+                            onSplitAtPlayhead = vm::splitSelectedAtPlayhead,
+                            onToggleMagnetSnap = vm::toggleMagnetSnap,
                             onToggleRecordActivity = vm::toggleRecordActivity,
                             onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
                             onResetCamera = vm::resetCamera,
@@ -359,6 +460,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onSelectLayer = vm::selectLayer,
                             onSelectLayerTool = vm::setSelectedLayerTool,
                             onToggleVisibility = vm::toggleLayerVisibility,
+                            onToggleLock = vm::toggleLayerLock,
+                            onMoveClip = vm::moveClipTiming,
+                            onResizeClipLeft = vm::resizeClipLeft,
+                            onResizeClipRight = vm::resizeClipRight,
                             onTrimLeft = vm::trimSelectedLeftToPlayhead,
                             onTrimRight = vm::trimSelectedRightToPlayhead,
                             onDuplicateSelected = vm::duplicateSelectedLayer,
@@ -367,11 +472,19 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onSendBack = vm::sendSelectedToBack,
                             onClearRecordedActivity = vm::clearRecordedActivity,
                             onOpenScenePicker = { vm.openSheet(StudioSheetTab.SCENES_PROPS) },
+                            onOpenTextEditor = { vm.openSheet(StudioSheetTab.TEXT_OVERLAYS) },
+                            onOpenAudioStudio = { vm.openSheet(StudioSheetTab.AUDIO_TTS) },
                             onOpenInspector = { showMotionInspectorDialog = true },
                             onUpdateSpriteCharacter = vm::updateSelectedSpriteCharacter,
                             onUpdateCharacter = vm::updateSelectedCharacter,
                             onUpdateShape = vm::updateSelectedShape,
                             onUpdateProp = vm::updateSelectedProp,
+                            onUpdateTextOverlay = vm::updateTextOverlay,
+                            onRemoveSceneCut = vm::removeSceneKeyframe,
+                            onRemoveAudioTrack = vm::removeAudioTrack,
+                            onDeleteTextOverlay = vm::deleteTextOverlay,
+                            onSetTrackVolume = vm::setTrackVolume,
+                            onApplyVoicePreset = vm::applyVoiceChangerPreset,
                             onToggleEditTarget = vm::setKeyframeEditTarget,
                             modifier = Modifier.weight(0.95f)
                         )
@@ -385,11 +498,15 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                     ) {
                         StudioSheetHostContent(
                             activeSheet = if (activeSheet == StudioSheetTab.NONE) StudioSheetTab.ADD_LAYER else activeSheet,
+                            pendingProjectCategory = pendingProjectCategory,
                             vm = vm,
                             project = project,
                             apiSettings = apiSettings,
                             ttsStatus = ttsStatus,
                             isSynthesizingTts = isSynthesizingTts,
+                            isRecordingMic = isRecordingMic,
+                            micRecordSec = micRecordSec,
+                            isChangingVoice = isChangingVoice,
                             apiTestStatus = apiTestStatus,
                             onlineImages = onlineImages,
                             onlineAudio = onlineAudio,
@@ -429,6 +546,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             playheadSec = playheadSec,
                             isPlaying = isPlaying,
                             isRecordingActivity = isRecordingActivity,
+                            isChangingVoice = isChangingVoice,
+                            magnetSnapEnabled = magnetSnapEnabled,
                             canUndo = canUndo,
                             canRedo = canRedo,
                             selectedLayerId = selectedLayerId,
@@ -439,6 +558,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onJumpStart = vm::jumpToStart,
                             onTogglePlay = vm::togglePlayPause,
                             onJumpEnd = vm::jumpToEnd,
+                            onSplitAtPlayhead = vm::splitSelectedAtPlayhead,
+                            onToggleMagnetSnap = vm::toggleMagnetSnap,
                             onToggleRecordActivity = vm::toggleRecordActivity,
                             onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
                             onResetCamera = vm::resetCamera,
@@ -447,6 +568,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onSelectLayer = vm::selectLayer,
                             onSelectLayerTool = vm::setSelectedLayerTool,
                             onToggleVisibility = vm::toggleLayerVisibility,
+                            onToggleLock = vm::toggleLayerLock,
+                            onMoveClip = vm::moveClipTiming,
+                            onResizeClipLeft = vm::resizeClipLeft,
+                            onResizeClipRight = vm::resizeClipRight,
                             onTrimLeft = vm::trimSelectedLeftToPlayhead,
                             onTrimRight = vm::trimSelectedRightToPlayhead,
                             onDuplicateSelected = vm::duplicateSelectedLayer,
@@ -455,17 +580,25 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onSendBack = vm::sendSelectedToBack,
                             onClearRecordedActivity = vm::clearRecordedActivity,
                             onOpenScenePicker = { vm.openSheet(StudioSheetTab.SCENES_PROPS) },
+                            onOpenTextEditor = { vm.openSheet(StudioSheetTab.TEXT_OVERLAYS) },
+                            onOpenAudioStudio = { vm.openSheet(StudioSheetTab.AUDIO_TTS) },
                             onOpenInspector = { showMotionInspectorDialog = true },
                             onUpdateSpriteCharacter = vm::updateSelectedSpriteCharacter,
                             onUpdateCharacter = vm::updateSelectedCharacter,
                             onUpdateShape = vm::updateSelectedShape,
                             onUpdateProp = vm::updateSelectedProp,
+                            onUpdateTextOverlay = vm::updateTextOverlay,
+                            onRemoveSceneCut = vm::removeSceneKeyframe,
+                            onRemoveAudioTrack = vm::removeAudioTrack,
+                            onDeleteTextOverlay = vm::deleteTextOverlay,
+                            onSetTrackVolume = vm::setTrackVolume,
+                            onApplyVoicePreset = vm::applyVoiceChangerPreset,
                             onToggleEditTarget = vm::setKeyframeEditTarget,
                             modifier = Modifier.weight(0.95f)
                         )
                     }
 
-                    // Screenshot 1 & 2 Signature Glowing Emerald '+' Floating Action Button
+                    // Glowing Emerald '+' Floating Action Button
                     if (activeSheet == StudioSheetTab.NONE) {
                         Surface(
                             color = Color(0xFF0E131E),
@@ -503,15 +636,19 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .fillMaxHeight(if (activeSheet == StudioSheetTab.ADD_LAYER) 0.56f else 0.80f)
+                                .fillMaxHeight(if (activeSheet == StudioSheetTab.ADD_LAYER) 0.56f else 0.84f)
                         ) {
                             StudioSheetHostContent(
                                 activeSheet = activeSheet,
+                                pendingProjectCategory = pendingProjectCategory,
                                 vm = vm,
                                 project = project,
                                 apiSettings = apiSettings,
                                 ttsStatus = ttsStatus,
                                 isSynthesizingTts = isSynthesizingTts,
+                                isRecordingMic = isRecordingMic,
+                                micRecordSec = micRecordSec,
+                                isChangingVoice = isChangingVoice,
                                 apiTestStatus = apiTestStatus,
                                 onlineImages = onlineImages,
                                 onlineAudio = onlineAudio,
@@ -532,7 +669,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
         }
     }
 
-    if (showMotionInspectorDialog && (selectedSprite != null || selectedChar != null || selectedShape != null || selectedProp != null)) {
+    if (showMotionInspectorDialog && isStageObjectSelected) {
         LayerMotionInspectorDialog(
             projectDurationSec = project.durationSec,
             spriteCharacter = selectedSprite,
@@ -551,11 +688,15 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
 @Composable
 private fun StudioSheetHostContent(
     activeSheet: StudioSheetTab,
+    pendingProjectCategory: ProjectCategory,
     vm: StudioViewModel,
     project: com.example.model.StudioProject,
     apiSettings: com.example.data.local.StudioApiSettings,
     ttsStatus: String,
     isSynthesizingTts: Boolean,
+    isRecordingMic: Boolean,
+    micRecordSec: Float,
+    isChangingVoice: Boolean,
     apiTestStatus: String?,
     onlineImages: List<com.example.model.OnlineMediaResult>,
     onlineAudio: List<com.example.model.OnlineMediaResult>,
@@ -606,6 +747,15 @@ private fun StudioSheetHostContent(
             apiSettings = apiSettings,
             ttsStatus = ttsStatus,
             isSynthesizing = isSynthesizingTts,
+            isRecordingMic = isRecordingMic,
+            micRecordSec = micRecordSec,
+            isChangingVoice = isChangingVoice,
+            onStartMicRecording = vm::startMicRecording,
+            onStopMicRecording = vm::stopMicRecordingAndAttach,
+            onApplyVoicePreset = vm::applyVoiceChangerPreset,
+            onGenerateAutoCaptions = vm::generateAutoCaptions,
+            onToggleVisibility = vm::toggleLayerVisibility,
+            onToggleLock = vm::toggleLayerLock,
             onScriptChange = vm::updateScriptText,
             onSelectEngine = vm::setActiveTtsEngine,
             onSetOfflineParams = vm::setOfflineTtsParams,
@@ -632,9 +782,13 @@ private fun StudioSheetHostContent(
         )
         StudioSheetTab.TEXT_OVERLAYS -> TextOverlaySheetContent(
             project = project,
-            onAddTextOverlay = vm::addTextOverlay,
+            onAddTextOverlay = { type, text -> vm.addTextOverlay(type, text) },
             onDeleteTextOverlay = vm::deleteTextOverlay,
-            onRemoveSceneCut = vm::removeSceneKeyframe
+            onRemoveSceneCut = vm::removeSceneKeyframe,
+            onToggleVisibility = vm::toggleLayerVisibility,
+            onToggleLock = vm::toggleLayerLock,
+            onGenerateAutoCaptions = vm::generateAutoCaptions,
+            onAddRecognizedSpeechCaptions = vm::addRecognizedSpeechCaptions
         )
         StudioSheetTab.EXPORT -> MultiFormatExportSheetContent(
             project = project,
@@ -654,6 +808,7 @@ private fun StudioSheetHostContent(
         )
         StudioSheetTab.NEW_PROJECT_MODAL -> NewProjectModalContent(
             defaultTitle = "New Project ${savedProjects.size + 1}",
+            initialCategory = pendingProjectCategory,
             onCreateProject = vm::createConfiguredProject,
             onDismiss = vm::closeSheet
         )

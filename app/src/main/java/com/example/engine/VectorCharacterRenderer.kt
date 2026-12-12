@@ -130,7 +130,8 @@ object VectorCharacterRenderer {
             timeSec = animTimeSec,
             walkPhase = walkPhase,
             isMoving = isMoving,
-            speakEnergy = speakEnergy
+            speakEnergy = speakEnergy,
+            isTalking = talkActive
         )
 
         canvas.restore()
@@ -149,7 +150,8 @@ object VectorCharacterRenderer {
         timeSec: Float,
         walkPhase: Float,
         isMoving: Boolean,
-        speakEnergy: Float
+        speakEnergy: Float,
+        isTalking: Boolean
     ) {
         val skin = template.skinColorHex.toInt()
         val outfit1 = template.outfitPrimaryHex.toInt()
@@ -173,8 +175,8 @@ object VectorCharacterRenderer {
         val legAmplitude = if (pose == CharacterPose.RUN) 38f else 22f
         val leftLegSwing = if (isMoving) sin(walkPhase) * legAmplitude else 0f
         val rightLegSwing = if (isMoving) -sin(walkPhase) * legAmplitude else 0f
-        val gestureWave = if (speakEnergy > 0.05f || pose == CharacterPose.TALK) {
-            sin(timeSec * 9f) * (16f + speakEnergy * 24f)
+        val gestureWave = if (speakEnergy > 0.04f || pose == CharacterPose.TALK) {
+            sin(timeSec * 8.5f) * (10f + speakEnergy * 26f)
         } else if (pose == CharacterPose.STANDING) {
             0f
         } else {
@@ -182,17 +184,19 @@ object VectorCharacterRenderer {
         }
         val armAmplitude = if (pose == CharacterPose.RUN) 36f else 18f
         val leftArmAngle = when {
-            pose == CharacterPose.STANDING -> 6f
             isMoving -> -sin(walkPhase) * armAmplitude + 10f
             pose == CharacterPose.DANCE -> 28f + sin(timeSec * 7.5f) * 26f
+            speakEnergy > 0.04f || pose == CharacterPose.TALK -> 10f + gestureWave * 0.50f
+            pose == CharacterPose.STANDING -> 6f
             else -> 12f + gestureWave * 0.45f
         }
         val rightArmAngle = when {
             pose == CharacterPose.SEATED_PADMASANA -> -18f - gestureWave * 0.2f
-            pose == CharacterPose.STANDING -> -6f
             isMoving -> sin(walkPhase) * armAmplitude - 10f
             pose == CharacterPose.DANCE -> -28f - sin(timeSec * 7.5f) * 26f
             pose == CharacterPose.PUNCH -> -78f
+            speakEnergy > 0.04f || pose == CharacterPose.TALK -> -14f - gestureWave
+            pose == CharacterPose.STANDING -> -6f
             else -> -16f - gestureWave
         }
 
@@ -237,7 +241,7 @@ object VectorCharacterRenderer {
             canvas.drawRoundRect(RectF(-9f, -112f, 9f, -86f), 5f, 5f, fillPaint)
         }
 
-        val headTilt = if (speakEnergy > 0.05f) sin(timeSec * 7f) * (2.5f + speakEnergy * 4f) else sin(timeSec * 1.8f) * 1.5f
+        val headTilt = if (speakEnergy > 0.04f || isTalking) sin(timeSec * 7f) * (2.5f + speakEnergy * 4.5f) else sin(timeSec * 1.8f) * 1.5f
         canvas.save()
         // Locked Head-to-Neck Pivot at (0, -104)
         canvas.translate(0f, -104f)
@@ -245,6 +249,7 @@ object VectorCharacterRenderer {
         drawHeadAssembly(
             canvas = canvas,
             template = template,
+            pose = pose,
             emotion = emotion,
             timeSec = timeSec,
             speakEnergy = speakEnergy,
@@ -550,6 +555,7 @@ object VectorCharacterRenderer {
     private fun drawHeadAssembly(
         canvas: Canvas,
         template: CharacterTemplate,
+        pose: CharacterPose,
         emotion: CharacterEmotion,
         timeSec: Float,
         speakEnergy: Float,
@@ -616,9 +622,10 @@ object VectorCharacterRenderer {
             canvas.drawCircle(0f, headCy - 12f, 3.2f, fillPaint)
         }
 
-        // Eyes & Blinking (blinks every 3.5s)
-        val blinkPhase = timeSec % 3.6f
-        val isBlinking = blinkPhase > 3.46f
+        // Eyes & Blinking (periodic natural blink + expressive voice cadence blink)
+        val blinkPhase = timeSec % 3.4f
+        val voiceMicroBlink = speakEnergy > 0.42f && ((timeSec * 3.1f) % 4.0f) > 3.84f
+        val isBlinking = pose == CharacterPose.SLEEP || blinkPhase > 3.26f || voiceMicroBlink
         val eyeY = headCy - 4f
         val eyeOffsetX = 10.5f
 

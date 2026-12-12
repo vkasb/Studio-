@@ -382,8 +382,10 @@ object ChromaToonsSpriteRig {
         val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK
         val speakEnergy = if (talkActive) {
             if (audioAmplitude > 0.02f) audioAmplitude.coerceIn(0f, 1f)
-            else if (eval.pose == CharacterPose.TALK || eval.isSpeaking) {
+            else if (eval.pose == CharacterPose.TALK) {
                 (0.28f + 0.65f * abs(sin(animTimeSec * 12f))).coerceIn(0f, 1f)
+            } else if (eval.isSpeaking) {
+                (0.18f + 0.45f * abs(sin(animTimeSec * 10f))).coerceIn(0f, 1f)
             } else 0f
         } else 0f
 
@@ -508,20 +510,20 @@ object ChromaToonsSpriteRig {
         val backShoulderY = torsoTop + torsoH * 0.24f + layer.armOffsetY
 
         val backArmAngle = when (pose) {
-            CharacterPose.STANDING -> 4f
             CharacterPose.PUNCH -> 18f
             CharacterPose.ANGRY_POSE -> -28f
             CharacterPose.DANCE -> -36f - sin(animTimeSec * 7.5f) * 26f
-            CharacterPose.TALK -> 16f + sin(animTimeSec * 5.2f) * 12f
+            CharacterPose.TALK -> 16f + sin(animTimeSec * 5.2f) * (10f + speakEnergy * 14f)
             CharacterPose.RUN -> -sin(legPhase) * 38f
             CharacterPose.WALK -> -sin(legPhase) * 16f
+            CharacterPose.STANDING -> if (speakEnergy > 0.05f) 10f + sin(animTimeSec * 5.2f) * (8f + speakEnergy * 10f) else 4f
             else -> if (isMoving) -sin(legPhase) * 16f else 6f
         }
         val backElbowBend = when (pose) {
             CharacterPose.RUN -> 68f // bent elbow pumping forward
-            CharacterPose.TALK -> 32f + sin(animTimeSec * 6.5f) * 16f
+            CharacterPose.TALK -> 32f + sin(animTimeSec * 6.5f) * (12f + speakEnergy * 14f)
             CharacterPose.DANCE -> 45f
-            CharacterPose.STANDING -> 6f
+            CharacterPose.STANDING -> if (speakEnergy > 0.05f) 24f + sin(animTimeSec * 6.2f) * (10f + speakEnergy * 12f) else 6f
             else -> 18f
         }
         drawArticulatedArm(
@@ -553,7 +555,9 @@ object ChromaToonsSpriteRig {
             pose == CharacterPose.STANDING -> sin(animTimeSec * 2.0f) * 0.8f
             else -> sin(animTimeSec * 2.5f) * 1.4f
         }
-        val isBlinking = pose == CharacterPose.SLEEP || (animTimeSec % 3.4f) > 3.26f
+        val isBlinking = pose == CharacterPose.SLEEP ||
+            (animTimeSec % 3.2f) > 3.06f ||
+            (speakEnergy > 0.42f && ((animTimeSec * 2.9f) % 4.2f) > 4.04f)
         val headBmp = if (isBlinking) (sheet.headBlink ?: sheet.headOpen) else sheet.headOpen
 
         headBmp?.let { head ->
@@ -596,21 +600,29 @@ object ChromaToonsSpriteRig {
         val frontShoulderY = torsoTop + torsoH * 0.25f + layer.armOffsetY
 
         val frontArmAngle = when (pose) {
-            CharacterPose.STANDING -> if (handPose == ChromaHandPose.RAISED || handPose == ChromaHandPose.SWORD) 38f else -4f
             CharacterPose.PUNCH -> 86f // punch forward toward left (-X)
             CharacterPose.ANGRY_POSE -> 56f + sin(animTimeSec * 10f) * 8f
             CharacterPose.DANCE -> 42f + sin(animTimeSec * 7.5f) * 28f
             CharacterPose.TALK -> 28f + sin(animTimeSec * 7.5f) * (14f + speakEnergy * 18f)
             CharacterPose.RUN -> sin(legPhase) * 38f
             CharacterPose.WALK -> sin(legPhase) * 16f
+            CharacterPose.STANDING -> when {
+                handPose == ChromaHandPose.RAISED || handPose == ChromaHandPose.SWORD -> 38f
+                speakEnergy > 0.05f -> 20f + sin(animTimeSec * 7.2f) * (10f + speakEnergy * 16f)
+                else -> -4f
+            }
             else -> if (isMoving) sin(legPhase) * 16f else -4f
         }
         val frontElbowBend = when (pose) {
-            CharacterPose.STANDING -> if (handPose == ChromaHandPose.CUP) 58f else 8f
+            CharacterPose.STANDING -> when {
+                handPose == ChromaHandPose.CUP -> 58f
+                speakEnergy > 0.05f -> 34f + sin(animTimeSec * 8.2f) * (12f + speakEnergy * 14f)
+                else -> 8f
+            }
             CharacterPose.PUNCH -> 6f
             CharacterPose.RUN -> 72f // bent arm pumping cleanly!
             CharacterPose.WALK -> 16f
-            CharacterPose.TALK -> 42f + sin(animTimeSec * 8.5f) * 20f
+            CharacterPose.TALK -> 42f + sin(animTimeSec * 8.5f) * (16f + speakEnergy * 14f)
             CharacterPose.DANCE -> 44f + sin(animTimeSec * 7.5f) * 16f
             else -> 18f
         }

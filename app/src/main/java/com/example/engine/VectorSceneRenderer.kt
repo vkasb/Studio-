@@ -69,6 +69,11 @@ object VectorSceneRenderer {
             return
         }
 
+        if (activeScene != null && !activeScene.isVisible) {
+            canvas.drawColor(Color.parseColor("#141622"))
+            return
+        }
+
         if (activeScene?.backgroundMode == BackgroundMode.SOLID_PRESET) {
             canvas.drawColor(activeScene.solidColorHex.toInt())
             return
@@ -404,6 +409,7 @@ object VectorSceneRenderer {
 
         val top = when (overlay.trackType) {
             TextTrackType.HEADLINE_BANNER -> stageHeight * 0.06f
+            TextTrackType.CENTER_CAPTION -> stageHeight * 0.50f - boxH * 0.5f
             TextTrackType.DIALOGUE_SUBTITLE -> stageHeight * 0.82f - boxH * 0.5f
             TextTrackType.BOTTOM_WATERMARK -> stageHeight * 0.92f - boxH * 0.5f
         }

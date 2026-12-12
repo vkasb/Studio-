@@ -1,7 +1,14 @@
 package com.example.ui.studio
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,12 +63,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.engine.ExportResult
+import com.example.model.AspectRatioMode
 import com.example.model.CharacterEmotion
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
 import com.example.model.ExportFormat
+import com.example.model.ExportResolutionPreset
 import com.example.model.PropLayer
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
@@ -340,10 +357,53 @@ fun TextOverlaySheetContent(
     project: StudioProject,
     onAddTextOverlay: (TextTrackType, String) -> Unit,
     onDeleteTextOverlay: (String) -> Unit,
-    onRemoveSceneCut: (String) -> Unit
+    onRemoveSceneCut: (String) -> Unit,
+    onToggleVisibility: (String) -> Unit = {},
+    onToggleLock: (String) -> Unit = {},
+    onGenerateAutoCaptions: (String) -> Unit = {},
+    onAddRecognizedSpeechCaptions: (String, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     var selectedType by remember { mutableStateOf(TextTrackType.DIALOGUE_SUBTITLE) }
     var textInput by remember { mutableStateOf("") }
+    var captionLang by remember { mutableStateOf("hi-IN") }
+    var speechErrorNote by remember { mutableStateOf<String?>(null) }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) {
+                onAddRecognizedSpeechCaptions(spoken, captionLang)
+                speechErrorNote = null
+            }
+        }
+    }
+
+    fun launchDictation() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, captionLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, captionLang)
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                if (captionLang == "hi-IN") "हिंदी या English में बोलें..." else "Speak in English or Hindi..."
+            )
+        }
+        runCatching { speechLauncher.launch(intent) }
+            .onFailure {
+                speechErrorNote = "Device speech recognizer not installed — use Script & Voice Auto-Caption below."
+            }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) launchDictation()
+        else speechErrorNote = "Microphone permission needed for live voice-to-caption dictation."
+    }
 
     Column(
         modifier = Modifier
@@ -355,10 +415,66 @@ fun TextOverlaySheetContent(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.TextFields, contentDescription = null, tint = AmberTertiary)
             Spacer(Modifier.width(8.dp))
-            Text("Text Overlays & Scene Cuts", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            Text("Text, Captions & Auto-Subtitles", style = MaterialTheme.typography.headlineSmall, color = Color.White)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Auto-Caption Studio (Hindi & English)
+        Surface(
+            color = StudioSurfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CyanSecondary.copy(alpha = 0.55f))
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CyanSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Auto-Caption (Hindi & English)", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = captionLang == "hi-IN",
+                        onClick = { captionLang = "hi-IN" },
+                        label = { Text("Hindi (हिंदी)") }
+                    )
+                    FilterChip(
+                        selected = captionLang == "en-IN",
+                        onClick = { captionLang = "en-IN" },
+                        label = { Text("English") }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onGenerateAutoCaptions(captionLang) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.Black),
+                        modifier = Modifier.weight(1f).testTag("auto_caption_script_btn")
+                    ) {
+                        Text("Auto-Caption Voice", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (granted) launchDictation() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        modifier = Modifier.weight(1f).testTag("auto_caption_mic_btn")
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Speak Caption", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (speechErrorNote != null) {
+                    Text(speechErrorNote!!, style = MaterialTheme.typography.labelSmall, color = AmberTertiary)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             TextTrackType.entries.forEach { t ->
                 FilterChip(
                     selected = selectedType == t,
@@ -394,7 +510,7 @@ fun TextOverlaySheetContent(
         }
 
         if (project.textOverlays.isNotEmpty()) {
-            Text("Active Text Layers", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
+            Text("Active Text & Caption Clips (${project.textOverlays.size})", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
             project.textOverlays.forEach { item ->
                 Surface(
                     color = StudioSurfaceElevated,
@@ -403,8 +519,26 @@ fun TextOverlaySheetContent(
                 ) {
                     Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.text, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                            Text("${item.trackType.label} • ${item.startTimeSec.toInt()}s-${item.endTimeSec.toInt()}s", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(item.text, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 2)
+                            Text(
+                                "${item.trackType.label} • ${String.format("%.1fs", item.startTimeSec)}-${String.format("%.1fs", item.endTimeSec)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { onToggleVisibility(item.id) }) {
+                            Icon(
+                                if (item.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = "Hide Text",
+                                tint = if (item.isVisible) Color.White else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { onToggleLock(item.id) }) {
+                            Icon(
+                                if (item.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = "Lock Text",
+                                tint = if (item.isLocked) AmberTertiary else TextSecondary
+                            )
                         }
                         IconButton(onClick = { onDeleteTextOverlay(item.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Text", tint = CrimsonError)
@@ -414,7 +548,7 @@ fun TextOverlaySheetContent(
             }
         }
 
-        Text("Scene Keyframe Cuts (${project.sceneKeyframes.size})", style = MaterialTheme.typography.titleSmall, color = EmeraldSuccess)
+        Text("Background Clips (${project.sceneKeyframes.size})", style = MaterialTheme.typography.titleSmall, color = EmeraldSuccess)
         project.sceneKeyframes.forEach { sc ->
             Surface(
                 color = StudioSurfaceElevated,
@@ -424,7 +558,25 @@ fun TextOverlaySheetContent(
                 Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(sc.label, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                        Text("@ ${String.format("%.1fs", sc.timestampSec)} • ${sc.backgroundMode.name}", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                        Text(
+                            "${String.format("%.1fs", sc.timestampSec)} • ${String.format("%.1fs", sc.durationSec)} dur • ${sc.backgroundMode.name}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldSuccess
+                        )
+                    }
+                    IconButton(onClick = { onToggleVisibility(sc.id) }) {
+                        Icon(
+                            if (sc.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = "Hide Background",
+                            tint = if (sc.isVisible) Color.White else TextSecondary
+                        )
+                    }
+                    IconButton(onClick = { onToggleLock(sc.id) }) {
+                        Icon(
+                            if (sc.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            contentDescription = "Lock Background",
+                            tint = if (sc.isLocked) AmberTertiary else TextSecondary
+                        )
                     }
                     if (project.sceneKeyframes.size > 1) {
                         IconButton(onClick = { onRemoveSceneCut(sc.id) }) {
@@ -445,10 +597,17 @@ fun MultiFormatExportSheetContent(
     exportProgress: Float,
     exportStatus: String,
     lastResult: ExportResult?,
-    onStartExport: (ExportFormat) -> Unit
+    onStartExport: (ExportFormat, AspectRatioMode, ExportResolutionPreset, Int) -> Unit
 ) {
     val context = LocalContext.current
     var selectedFormat by remember { mutableStateOf(ExportFormat.MP4_H264_AAC) }
+    var selectedAspect by remember(project.id) { mutableStateOf(project.aspectRatio) }
+    var selectedResolution by remember { mutableStateOf(ExportResolutionPreset.FHD_1080P) }
+    var selectedFps by remember(project.id) { mutableIntStateOf(project.fps.coerceIn(24, 60)) }
+
+    val scale = selectedResolution.shortEdgePx.toFloat() / minOf(selectedAspect.widthPx, selectedAspect.heightPx).coerceAtLeast(1)
+    val previewW = (((selectedAspect.widthPx * scale).toInt() + 8) / 16 * 16).coerceAtLeast(256)
+    val previewH = (((selectedAspect.heightPx * scale).toInt() + 8) / 16 * 16).coerceAtLeast(256)
 
     Column(
         modifier = Modifier
@@ -463,10 +622,47 @@ fun MultiFormatExportSheetContent(
             Text("Hardware Export Studio", style = MaterialTheme.typography.headlineSmall, color = Color.White)
         }
         Text(
-            "Resolution: ${project.aspectRatio.widthPx}x${project.aspectRatio.heightPx} @ 30 FPS • Duration: ${project.durationSec.toInt()}s",
+            "Output: ${previewW}×${previewH} (${selectedAspect.shortLabel}) • ${selectedFps} FPS • Duration: ${String.format("%.1fs", project.durationSec)}",
             style = MaterialTheme.typography.labelMedium,
             color = CyanSecondary
         )
+
+        // Screen Size / Aspect Ratio selector right inside Export!
+        Text("Screen Size / Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = Color.White)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AspectRatioMode.entries.forEach { ratio ->
+                FilterChip(
+                    selected = selectedAspect == ratio,
+                    onClick = { if (!isExporting) selectedAspect = ratio },
+                    label = { Text(ratio.shortLabel) }
+                )
+            }
+        }
+
+        // Resolution & FPS
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExportResolutionPreset.entries.forEach { res ->
+                FilterChip(
+                    selected = selectedResolution == res,
+                    onClick = { if (!isExporting) selectedResolution = res },
+                    label = { Text(res.label) }
+                )
+            }
+            listOf(24, 30, 60).forEach { fpsOpt ->
+                FilterChip(
+                    selected = selectedFps == fpsOpt,
+                    onClick = { if (!isExporting) selectedFps = fpsOpt },
+                    label = { Text("${fpsOpt}fps") }
+                )
+            }
+        }
 
         ExportFormat.entries.forEach { fmt ->
             val selected = selectedFormat == fmt
@@ -512,12 +708,12 @@ fun MultiFormatExportSheetContent(
         }
 
         Button(
-            onClick = { onStartExport(selectedFormat) },
+            onClick = { onStartExport(selectedFormat, selectedAspect, selectedResolution, selectedFps) },
             enabled = !isExporting,
             colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary, contentColor = Color.Black),
             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("start_export_btn")
         ) {
-            Text(if (isExporting) "Rendering ${ (exportProgress * 100).toInt() }%..." else "Export ${selectedFormat.extension.uppercase()}")
+            Text(if (isExporting) "Rendering ${ (exportProgress * 100).toInt() }%..." else "Export ${selectedFormat.extension.uppercase()} (${selectedResolution.label.substringBefore(' ')})")
         }
 
         if (lastResult != null && !isExporting) {

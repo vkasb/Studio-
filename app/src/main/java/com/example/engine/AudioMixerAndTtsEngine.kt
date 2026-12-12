@@ -1,18 +1,28 @@
 package com.example.engine
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.model.VoiceChangerPreset
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -21,8 +31,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 class AudioMixerAndTtsEngine(private val context: Context) {
 
@@ -38,6 +52,17 @@ class AudioMixerAndTtsEngine(private val context: Context) {
 
     private var voicePlayer: MediaPlayer? = null
     private var bgmPlayer: MediaPlayer? = null
+
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var audioRecord: AudioRecord? = null
+    private var recordingJob: Job? = null
+    private var currentRecordFile: File? = null
+
+    private val _isRecordingMic = MutableStateFlow(false)
+    val isRecordingMic: StateFlow<Boolean> = _isRecordingMic.asStateFlow()
+
+    private val _micRecordSec = MutableStateFlow(0f)
+    val micRecordSec: StateFlow<Float> = _micRecordSec.asStateFlow()
 
     private val ttsOutDir: File by lazy {
         File(context.filesDir, "tts_audio").apply { mkdirs() }
@@ -261,11 +286,140 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         durationSec to envelope
     }
 
+    @SuppressLint("MissingPermission")
+    fun startMicRecording(onLiveAmplitude: (Float) -> Unit): Result<Unit> = runCatching {
+        if (_isRecordingMic.value) return@runCatching
+        val sampleRate = 44100
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            throw IllegalStateException("Microphone hardware failed to initialize")
+        }
+
+        val outFile = File(ttsOutDir, "mic_rec_${UUID.randomUUID().toString().take(8)}.wav")
+        currentRecordFile = outFile
+        audioRecord = recorder
+        _isRecordingMic.value = true
+        _micRecordSec.value = 0f
+
+        recorder.startRecording()
+        recordingJob = engineScope.launch {
+            val pcmStream = ByteArrayOutputStream()
+            val buf = ShortArray(1470) // ~33ms @ 44.1kHz
+            var totalSamples = 0L
+            try {
+                while (isActive && _isRecordingMic.value) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        val bb = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
+                        for (i in 0 until read) {
+                            val s = buf[i]
+                            bb.putShort(s)
+                            val n = s / 32768.0
+                            sumSq += n * n
+                        }
+                        pcmStream.write(bb.array())
+                        totalSamples += read
+                        _micRecordSec.value = totalSamples / sampleRate.toFloat()
+                        val rms = sqrt(sumSq / read).toFloat()
+                        onLiveAmplitude((rms * 5.0f).coerceIn(0f, 1f))
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+                audioRecord = null
+                onLiveAmplitude(0f)
+                val allPcm = pcmStream.toByteArray()
+                if (allPcm.isNotEmpty()) {
+                    writeWavFromPcmBytes(outFile, allPcm, sampleRate, 1)
+                }
+            }
+        }
+    }
+
+    suspend fun stopMicRecording(): File? {
+        if (!_isRecordingMic.value) return null
+        _isRecordingMic.value = false
+        recordingJob?.join()
+        recordingJob = null
+        val file = currentRecordFile
+        return if (file != null && file.exists() && file.length() > 44) file else null
+    }
+
+    /**
+     * Applies non-destructive DSP Voice Changer presets (Kid, Female, Elderly, Demon, Robot, Cartoon)
+     * while preserving exact timeline duration for synchronized character lip-sync!
+     */
+    suspend fun applyVoiceChangerToFile(
+        rawPath: String,
+        preset: VoiceChangerPreset
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(rawPath)
+            if (!src.exists()) throw IllegalStateException("Source voice file missing")
+            if (preset == VoiceChangerPreset.NORMAL) {
+                return@runCatching src
+            }
+            val sampleRate = 44100
+            val pcm = decodeAudioToMonoPcm(rawPath, targetSampleRate = sampleRate)
+            if (pcm.isEmpty()) throw IllegalStateException("Audio could not be decoded")
+
+            val processed = processVoiceDsp(pcm, sampleRate, preset)
+            val outFile = File(ttsOutDir, "vc_${preset.name.lowercase()}_${UUID.randomUUID().toString().take(8)}.wav")
+            val bb = ByteBuffer.allocate(processed.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in processed) bb.putShort(s)
+            writeWavFromPcmBytes(outFile, bb.array(), sampleRate, 1)
+            outFile
+        }
+    }
+
     fun release() {
+        _isRecordingMic.value = false
+        recordingJob?.cancel()
+        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.release() }
         stopTimelineAudioPlayback()
         tts?.stop()
         tts?.shutdown()
         tts = null
+    }
+
+    private fun writeWavFromPcmBytes(output: File, pcmBytes: ByteArray, sampleRate: Int, channels: Int) {
+        val byteRate = sampleRate * channels * 2
+        val header = ByteArrayOutputStream(44).apply {
+            write("RIFF".toByteArray())
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(36 + pcmBytes.size).array())
+            write("WAVE".toByteArray())
+            write("fmt ".toByteArray())
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(16).array())
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(1).array())
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(channels.toShort()).array())
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sampleRate).array())
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(byteRate).array())
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((channels * 2).toShort()).array())
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(16).array())
+            write("data".toByteArray())
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(pcmBytes.size).array())
+        }.toByteArray()
+
+        FileOutputStream(output).use { out ->
+            out.write(header)
+            out.write(pcmBytes)
+        }
     }
 
     private fun concatenateWavFiles(inputs: List<File>, output: File) {
@@ -422,6 +576,177 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                 return ShortArray(0)
             } finally {
                 extractor.release()
+            }
+        }
+
+        /**
+         * Pure-Kotlin duration-preserving granular pitch-shifter + character FX DSP.
+         */
+        fun processVoiceDsp(
+            input: ShortArray,
+            sampleRate: Int,
+            preset: VoiceChangerPreset
+        ): ShortArray {
+            if (input.isEmpty() || preset == VoiceChangerPreset.NORMAL) return input
+            val len = input.size
+            val pitchRatio = preset.pitchFactor
+
+            val shifted = if (abs(pitchRatio - 1.0f) > 0.01f) {
+                pitchShiftPreserveDuration(input, pitchRatio)
+            } else {
+                FloatArray(len) { input[it] / 32768f }
+            }
+
+            // Apply preset-specific timbre & FX
+            when (preset) {
+                VoiceChangerPreset.ELDERLY -> {
+                    var lp = 0f
+                    for (i in shifted.indices) {
+                        val t = i / sampleRate.toFloat()
+                        val tremor = 0.82f + 0.18f * sin(2.0 * PI * 5.8 * t).toFloat()
+                        lp = lp * 0.35f + shifted[i] * 0.65f
+                        shifted[i] = lp * tremor * 1.15f
+                    }
+                }
+                VoiceChangerPreset.DEMON -> {
+                    val sub = pitchShiftPreserveDuration(input, 0.50f)
+                    for (i in shifted.indices) {
+                        val mixed = shifted[i] * 0.72f + sub[i] * 0.48f
+                        shifted[i] = tanh((mixed * 1.65).toDouble()).toFloat()
+                    }
+                }
+                VoiceChangerPreset.ROBOT -> {
+                    val delaySamples = (sampleRate * 0.014f).toInt().coerceAtLeast(16)
+                    for (i in shifted.indices) {
+                        val t = i / sampleRate.toFloat()
+                        val ring = sin(2.0 * PI * 52.0 * t).toFloat()
+                        val dry = shifted[i]
+                        val comb = if (i >= delaySamples) shifted[i - delaySamples] * 0.42f else 0f
+                        val quantized = ((dry * 14f).toInt() / 14f)
+                        shifted[i] = ((quantized * (0.58f + 0.42f * ring)) + comb) * 0.95f
+                    }
+                }
+                VoiceChangerPreset.FEMALE, VoiceChangerPreset.CHILD, VoiceChangerPreset.CARTOON -> {
+                    // Subtle presence clarity boost
+                    var prev = 0f
+                    for (i in shifted.indices) {
+                        val cur = shifted[i]
+                        val hp = cur - prev
+                        prev = cur
+                        shifted[i] = (cur + hp * 0.14f) * 1.08f
+                    }
+                }
+                VoiceChangerPreset.NORMAL -> Unit
+            }
+
+            return ShortArray(len) { i ->
+                (shifted[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            }
+        }
+
+        private fun pitchShiftPreserveDuration(input: ShortArray, pitchFactor: Float): FloatArray {
+            val len = input.size
+            val out = FloatArray(len)
+            val norm = FloatArray(len)
+            val grainSize = 1024
+            val hop = 256
+            var pos = 0
+            while (pos < len) {
+                for (i in 0 until grainSize) {
+                    val outIdx = pos + i
+                    if (outIdx >= len) break
+                    val win = 0.5f * (1f - cos(2.0 * PI * i / (grainSize - 1)).toFloat())
+                    val srcPos = pos + (i - grainSize / 2f) * pitchFactor + grainSize / 2f
+                    val idx0 = srcPos.toInt().coerceIn(0, len - 1)
+                    val idx1 = (idx0 + 1).coerceIn(0, len - 1)
+                    val frac = (srcPos - idx0).coerceIn(0f, 1f)
+                    val sample = (input[idx0] * (1f - frac) + input[idx1] * frac) / 32768f
+                    out[outIdx] += sample * win
+                    norm[outIdx] += win
+                }
+                pos += hop
+            }
+            for (i in 0 until len) {
+                if (norm[i] > 0.001f) out[i] /= norm[i]
+            }
+            return out
+        }
+
+        fun computeWaveformPeaks(envelope: FloatArray, targetBars: Int = 64): List<Float> {
+            if (envelope.isEmpty()) return emptyList()
+            val bars = targetBars.coerceIn(8, 120)
+            val result = ArrayList<Float>(bars)
+            val step = envelope.size.toFloat() / bars
+            for (b in 0 until bars) {
+                val start = (b * step).toInt().coerceIn(0, envelope.lastIndex)
+                val end = (((b + 1) * step).toInt()).coerceIn(start + 1, envelope.size)
+                var peak = 0f
+                for (i in start until end) {
+                    if (envelope[i] > peak) peak = envelope[i]
+                }
+                result.add(peak.coerceIn(0.08f, 1f))
+            }
+            return result
+        }
+
+        /**
+         * Splits text across detected spoken voice bursts in the 30fps RMS envelope
+         * so Auto-Captions align with real pauses & voice cadence.
+         */
+        fun buildAutoCaptionSegments(
+            text: String,
+            totalDurationSec: Float,
+            envelope: FloatArray,
+            fps: Int = 30
+        ): List<Triple<Float, Float, String>> {
+            val clean = text.trim()
+            if (clean.isEmpty()) return emptyList()
+            val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (words.isEmpty()) return emptyList()
+
+            val phrases = mutableListOf<String>()
+            val buf = StringBuilder()
+            for (w in words) {
+                val candidate = if (buf.isEmpty()) w else "$buf $w"
+                if (candidate.length > 34 || buf.split(" ").size >= 5) {
+                    phrases.add(buf.toString())
+                    buf.clear()
+                    buf.append(w)
+                } else {
+                    if (buf.isNotEmpty()) buf.append(' ')
+                    buf.append(w)
+                }
+                if (w.endsWith("।") || w.endsWith(".") || w.endsWith("!") || w.endsWith("?")) {
+                    if (buf.isNotEmpty()) {
+                        phrases.add(buf.toString())
+                        buf.clear()
+                    }
+                }
+            }
+            if (buf.isNotEmpty()) phrases.add(buf.toString())
+
+            // Detect active speech window from envelope if available
+            var speechStart = 0f
+            var speechEnd = totalDurationSec.coerceAtLeast(1f)
+            if (envelope.isNotEmpty()) {
+                val firstActive = envelope.indexOfFirst { it > 0.08f }
+                val lastActive = envelope.indexOfLast { it > 0.08f }
+                if (firstActive >= 0 && lastActive > firstActive) {
+                    speechStart = (firstActive / fps.toFloat()).coerceAtLeast(0f)
+                    speechEnd = ((lastActive + 6) / fps.toFloat()).coerceAtLeast(speechStart + 1f)
+                }
+            }
+
+            val totalChars = phrases.sumOf { it.length }.coerceAtLeast(1)
+            val span = (speechEnd - speechStart).coerceAtLeast(phrases.size * 0.8f)
+            var cursor = speechStart
+            return phrases.mapIndexed { idx, phrase ->
+                val weight = phrase.length.toFloat() / totalChars
+                val segDur = (span * weight).coerceAtLeast(0.9f)
+                val start = cursor
+                val end = if (idx == phrases.lastIndex) (cursor + segDur).coerceAtLeast(speechEnd) else cursor + segDur
+                cursor = end
+                Triple(start, end, phrase)
             }
         }
     }

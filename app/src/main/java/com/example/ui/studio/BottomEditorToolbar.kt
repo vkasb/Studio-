@@ -130,6 +130,7 @@ import com.example.model.ChromaHandPose
 import com.example.model.EasingCurve
 import com.example.model.LayerAnimationType
 import com.example.model.ParentLinkConfig
+import com.example.model.PngRigMode
 import com.example.model.PropLayer
 import com.example.model.PropSourceType
 import com.example.model.SceneKeyframe
@@ -182,6 +183,7 @@ enum class BottomEditorTool(
     VOICE_ANIM("Voice Anim", Icons.Default.Mic, Color(0xFF00D67D)),
     FACE_RIG("Face & Eyes", Icons.Default.Face, CyanSecondary),
     EXPRESSION_HAND("Hand & Lip", Icons.Default.RecordVoiceOver, CyanSecondary),
+    KEYFRAMES("Keyframes", Icons.Default.BookmarkAdd, AmberTertiary),
     RIG_JOINTS("Rig Joints", Icons.Default.Build, AmberTertiary),
     PARENT_LINK("Parent Link", Icons.Default.Link, CyanSecondary),
     EASING("Easing", Icons.Default.AutoAwesome, AmberTertiary),
@@ -283,6 +285,13 @@ fun BottomEditorToolbar(
     onSyncAudioWithCharacter: (String, String) -> Unit,
     onOpenVoiceAnimDialog: () -> Unit,
     onOpenFaceRigDialog: () -> Unit,
+    onSeekTo: (Float) -> Unit = {},
+    onJumpPrevKeyframe: () -> Unit = {},
+    onJumpNextKeyframe: () -> Unit = {},
+    onDeleteKeyframeAtPlayhead: () -> Unit = {},
+    onToggleKeyframeParentAttach: () -> Unit = {},
+    onAttachPropToCharacter: (String, String?, BoneAttachmentTarget) -> Unit = { _, _, _ -> },
+    onSetSpriteRigMode: (String, PngRigMode) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val selectedSprite = remember(project.spriteCharacters, selectedLayerId) {
@@ -390,6 +399,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.VOICE_ANIM,
                 BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
+                BottomEditorTool.KEYFRAMES,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.RIG_JOINTS,
                 BottomEditorTool.PARENT_LINK,
@@ -416,6 +426,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.VOICE_ANIM,
                 BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
+                BottomEditorTool.KEYFRAMES,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.PARENT_LINK,
                 BottomEditorTool.POSITION_MOVE,
@@ -438,6 +449,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.DELETE
             )
             selectedVideo != null -> listOf(
+                BottomEditorTool.KEYFRAMES,
                 BottomEditorTool.TRIM,
                 BottomEditorTool.REVERSE,
                 BottomEditorTool.SPEED,
@@ -463,8 +475,9 @@ fun BottomEditorToolbar(
                 BottomEditorTool.DELETE
             )
             selectedProp != null -> buildList {
-                add(BottomEditorTool.POSITION_MOVE)
                 add(BottomEditorTool.PARENT_LINK)
+                add(BottomEditorTool.KEYFRAMES)
+                add(BottomEditorTool.POSITION_MOVE)
                 add(BottomEditorTool.EASING)
                 add(BottomEditorTool.SCALE)
                 add(BottomEditorTool.ROTATION)
@@ -487,6 +500,7 @@ fun BottomEditorToolbar(
                 add(BottomEditorTool.DELETE)
             }
             selectedShape != null -> listOf(
+                BottomEditorTool.KEYFRAMES,
                 BottomEditorTool.COLOR_FILL,
                 BottomEditorTool.POSITION_MOVE,
                 BottomEditorTool.EASING,
@@ -635,7 +649,14 @@ fun BottomEditorToolbar(
                 onUpdateTextOverlay = onUpdateTextOverlay,
                 onUpdateAudioTrack = onUpdateAudioTrack,
                 onApplyVoicePreset = onApplyVoicePreset,
-                onSyncAudioWithCharacter = onSyncAudioWithCharacter
+                onSyncAudioWithCharacter = onSyncAudioWithCharacter,
+                onSeekTo = onSeekTo,
+                onJumpPrevKeyframe = onJumpPrevKeyframe,
+                onJumpNextKeyframe = onJumpNextKeyframe,
+                onDeleteKeyframeAtPlayhead = onDeleteKeyframeAtPlayhead,
+                onToggleKeyframeParentAttach = onToggleKeyframeParentAttach,
+                onAttachPropToCharacter = onAttachPropToCharacter,
+                onSetSpriteRigMode = onSetSpriteRigMode
             )
         }
 
@@ -802,6 +823,11 @@ private fun resolveDynamicToolAppearance(
             icon = Icons.Default.RecordVoiceOver,
             tint = tool.accent
         )
+        BottomEditorTool.PARENT_LINK -> DynamicToolAppearance(
+            label = if (selectedProp != null) "Hold Hand" else "Hold / Link",
+            icon = if (selectedProp != null) Icons.Default.AccessibilityNew else tool.icon,
+            tint = if (selectedProp != null) EmeraldSuccess else tool.accent
+        )
         BottomEditorTool.PLAY_PAUSE_AUDIO -> DynamicToolAppearance(
             label = if (isPlaying) "Pause" else "Play",
             icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -873,7 +899,14 @@ private fun InlineBottomParameterTray(
     onUpdateTextOverlay: (String, (TextOverlayItem) -> TextOverlayItem) -> Unit,
     onUpdateAudioTrack: (String, (AudioTrackItem) -> AudioTrackItem) -> Unit,
     onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
-    onSyncAudioWithCharacter: (String, String) -> Unit
+    onSyncAudioWithCharacter: (String, String) -> Unit,
+    onSeekTo: (Float) -> Unit,
+    onJumpPrevKeyframe: () -> Unit,
+    onJumpNextKeyframe: () -> Unit,
+    onDeleteKeyframeAtPlayhead: () -> Unit,
+    onToggleKeyframeParentAttach: () -> Unit,
+    onAttachPropToCharacter: (String, String?, BoneAttachmentTarget) -> Unit,
+    onSetSpriteRigMode: (String, PngRigMode) -> Unit
 ) {
     Surface(
         color = Color(0xFF191E2F),
@@ -1089,6 +1122,125 @@ private fun InlineBottomParameterTray(
                     }
                 }
 
+                BottomEditorTool.KEYFRAMES -> {
+                    val keyframes = (selectedSprite?.activityKeyframes
+                        ?: selectedChar?.activityKeyframes
+                        ?: selectedVideo?.activityKeyframes
+                        ?: selectedProp?.activityKeyframes
+                        ?: selectedShape?.activityKeyframes
+                        ?: emptyList()).sortedBy { it.timeSec }
+                    val atKey = keyframes.firstOrNull { kotlin.math.abs(it.timeSec - playheadSec) < 0.10f }
+                    val activeKf = atKey ?: keyframes.minByOrNull { kotlin.math.abs(it.timeSec - playheadSec) }
+                    val curCurve = activeKf?.easing ?: EasingCurve.LINEAR
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onJumpPrevKeyframe,
+                            enabled = keyframes.any { it.timeSec < playheadSec - 0.04f },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(36.dp).testTag("kf_prev_btn")
+                        ) {
+                            Text("< Prev", fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = onRecordKeyframe,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (atKey != null) CyanSecondary else AmberTertiary,
+                                contentColor = Color.Black
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.weight(1f).height(36.dp).testTag("kf_add_update_btn")
+                        ) {
+                            Text(
+                                text = if (atKey != null) "Update @ ${String.format("%.1fs", playheadSec)}" else "+ Key @ ${String.format("%.1fs", playheadSec)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onJumpNextKeyframe,
+                            enabled = keyframes.any { it.timeSec > playheadSec + 0.04f },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(36.dp).testTag("kf_next_btn")
+                        ) {
+                            Text("Next >", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteKeyframeAtPlayhead,
+                            enabled = keyframes.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(36.dp).testTag("kf_delete_btn")
+                        ) {
+                            Text("Del", fontSize = 11.sp, color = CrimsonError)
+                        }
+                    }
+
+                    if (keyframes.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            keyframes.forEach { kf ->
+                                val isCurrent = kotlin.math.abs(kf.timeSec - playheadSec) < 0.10f
+                                FilterChip(
+                                    selected = isCurrent,
+                                    onClick = { onSeekTo(kf.timeSec) },
+                                    label = { Text("${String.format("%.1fs", kf.timeSec)} (${kf.pose.label.take(4)})", fontSize = 10.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EasingCurve.entries.forEach { curve ->
+                            FilterChip(
+                                selected = curCurve == curve,
+                                onClick = {
+                                    fun updateKfs(list: List<com.example.model.ActivityKeyframe>): List<com.example.model.ActivityKeyframe> {
+                                        if (list.isEmpty()) return list
+                                        val nearest = list.minByOrNull { kotlin.math.abs(it.timeSec - playheadSec) }?.timeSec ?: return list
+                                        return list.map { if (it.timeSec == nearest) it.copy(easing = curve) else it }
+                                    }
+                                    when {
+                                        selectedSprite != null -> onUpdateSprite { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedChar != null -> onUpdateCharacter { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedVideo != null -> onUpdateVideo { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedProp != null -> onUpdateProp { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedShape != null -> onUpdateShape { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                    }
+                                },
+                                label = { Text(curve.label, fontSize = 10.sp) }
+                            )
+                        }
+                        if (selectedProp != null && selectedProp.parentLink.parentLayerId != null) {
+                            val attachedNow = activeKf?.parentAttached ?: true
+                            FilterChip(
+                                selected = attachedNow,
+                                onClick = onToggleKeyframeParentAttach,
+                                label = { Text(if (attachedNow) "Held" else "Dropped", fontSize = 10.sp) }
+                            )
+                        }
+                        if (keyframes.isNotEmpty()) {
+                            TextButton(
+                                onClick = onClearKeyframes,
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Clear All", fontSize = 10.sp, color = CrimsonError)
+                            }
+                        }
+                    }
+                }
+
                 BottomEditorTool.RIG_JOINTS -> {
                     if (selectedSprite != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1097,7 +1249,18 @@ private fun InlineBottomParameterTray(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Head / Arms / Legs Offsets", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = selectedSprite.rigMode == PngRigMode.AUTO_CHROMA_SHEET,
+                                        onClick = { onSetSpriteRigMode(selectedSprite.id, PngRigMode.AUTO_CHROMA_SHEET) },
+                                        label = { Text("Chroma Sheet", fontSize = 10.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG,
+                                        onClick = { onSetSpriteRigMode(selectedSprite.id, PngRigMode.SINGLE_PNG_FACE_RIG) },
+                                        label = { Text("Single PNG", fontSize = 10.sp) }
+                                    )
+                                }
                                 TextButton(
                                     onClick = {
                                         onUpdateSprite {
@@ -1112,7 +1275,7 @@ private fun InlineBottomParameterTray(
                                 ) {
                                     Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Reset Rig", style = MaterialTheme.typography.labelSmall)
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                             CompactSlider("Head X", selectedSprite.headOffsetX, -0.35f..0.35f) { v ->
@@ -1677,11 +1840,108 @@ private fun InlineBottomParameterTray(
                         }
                         if (candidates.isEmpty()) {
                             Text(
-                                if (isCharTarget) "Add a prop/vehicle first" else "Add a character first",
+                                if (isCharTarget) "Add a prop first" else "Add a character first",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
+                        } else if (!isCharTarget && selectedProp != null) {
+                            // Prop -> Hold in Character's Hand / Head / Body
+                            val targetCharId = curLink.parentLayerId ?: candidates.first().first
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = curLink.parentLayerId == null,
+                                    onClick = { onAttachPropToCharacter(selectedProp.id, null, BoneAttachmentTarget.NONE) },
+                                    label = { Text("Free") }
+                                )
+                                candidates.forEach { (cid, cname) ->
+                                    FilterChip(
+                                        selected = curLink.parentLayerId == cid,
+                                        onClick = {
+                                            val tgt = if (curLink.targetBone == BoneAttachmentTarget.NONE) BoneAttachmentTarget.RIGHT_HAND else curLink.targetBone
+                                            onAttachPropToCharacter(selectedProp.id, cid, tgt)
+                                        },
+                                        label = { Text(cname.take(14)) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                allowedTargets.forEach { tgt ->
+                                    FilterChip(
+                                        selected = curLink.parentLayerId != null && curLink.targetBone == tgt,
+                                        onClick = { onAttachPropToCharacter(selectedProp.id, targetCharId, tgt) },
+                                        label = { Text(tgt.label) }
+                                    )
+                                }
+                                if (curLink.parentLayerId != null) {
+                                    TextButton(
+                                        onClick = {
+                                            applyLink(curLink.copy(offsetXNorm = 0f, offsetYNorm = 0f, rotationOffsetDeg = 0f, scaleMul = 1f))
+                                        },
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text("Reset Grip", fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            if (curLink.parentLayerId != null) {
+                                CompactSlider("Angle ${curLink.rotationOffsetDeg.toInt()}°", curLink.rotationOffsetDeg, -180f..180f) {
+                                    applyLink(curLink.copy(rotationOffsetDeg = it))
+                                }
+                                CompactSlider("Grip Size ${String.format("%.2fx", curLink.scaleMul)}", curLink.scaleMul, 0.35f..2.0f) {
+                                    applyLink(curLink.copy(scaleMul = it))
+                                }
+                                CompactSlider("Offset X ${(curLink.offsetXNorm * 100).toInt()}%", curLink.offsetXNorm, -0.35f..0.35f) {
+                                    applyLink(curLink.copy(offsetXNorm = it))
+                                }
+                                CompactSlider("Offset Y ${(curLink.offsetYNorm * 100).toInt()}%", curLink.offsetYNorm, -0.35f..0.35f) {
+                                    applyLink(curLink.copy(offsetYNorm = it))
+                                }
+                            }
                         } else {
+                            // Character -> 1-tap assign any stage Prop to this Character's Left/Right Hand, plus Vehicle Seat
+                            val heldProps = project.props
+                            if (heldProps.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    heldProps.forEach { pr ->
+                                        val isHeldByMe = pr.parentLink.parentLayerId == selfId
+                                        val isLeft = isHeldByMe && pr.parentLink.targetBone == BoneAttachmentTarget.LEFT_HAND
+                                        val isRight = isHeldByMe && pr.parentLink.targetBone == BoneAttachmentTarget.RIGHT_HAND
+                                        FilterChip(
+                                            selected = isRight,
+                                            onClick = {
+                                                onAttachPropToCharacter(
+                                                    pr.id,
+                                                    if (isRight) null else selfId,
+                                                    if (isRight) BoneAttachmentTarget.NONE else BoneAttachmentTarget.RIGHT_HAND
+                                                )
+                                            },
+                                            label = { Text("${pr.name.take(10)} • R Hand", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = isLeft,
+                                            onClick = {
+                                                onAttachPropToCharacter(
+                                                    pr.id,
+                                                    if (isLeft) null else selfId,
+                                                    if (isLeft) BoneAttachmentTarget.NONE else BoneAttachmentTarget.LEFT_HAND
+                                                )
+                                            },
+                                            label = { Text("${pr.name.take(10)} • L Hand", fontSize = 10.sp) }
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1689,36 +1949,23 @@ private fun InlineBottomParameterTray(
                                 FilterChip(
                                     selected = curLink.parentLayerId == null,
                                     onClick = { applyLink(ParentLinkConfig()) },
-                                    label = { Text("None") }
+                                    label = { Text("No Seat") }
                                 )
                                 candidates.forEach { (cid, cname) ->
                                     FilterChip(
                                         selected = curLink.parentLayerId == cid,
                                         onClick = {
-                                            val tgt = if (curLink.targetBone == BoneAttachmentTarget.NONE) allowedTargets.first() else curLink.targetBone
-                                            applyLink(curLink.copy(parentLayerId = cid, targetBone = tgt))
+                                            applyLink(curLink.copy(parentLayerId = cid, targetBone = BoneAttachmentTarget.VEHICLE_SEAT))
                                         },
-                                        label = { Text(cname.take(14)) }
+                                        label = { Text("Seat: ${cname.take(12)}") }
                                     )
                                 }
                             }
                             if (curLink.parentLayerId != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    allowedTargets.forEach { tgt ->
-                                        FilterChip(
-                                            selected = curLink.targetBone == tgt,
-                                            onClick = { applyLink(curLink.copy(targetBone = tgt)) },
-                                            label = { Text(tgt.label) }
-                                        )
-                                    }
-                                }
-                                CompactSlider("Link X ${(curLink.offsetXNorm * 100).toInt()}%", curLink.offsetXNorm, -0.25f..0.25f) {
+                                CompactSlider("Seat X ${(curLink.offsetXNorm * 100).toInt()}%", curLink.offsetXNorm, -0.25f..0.25f) {
                                     applyLink(curLink.copy(offsetXNorm = it))
                                 }
-                                CompactSlider("Link Y ${(curLink.offsetYNorm * 100).toInt()}%", curLink.offsetYNorm, -0.25f..0.25f) {
+                                CompactSlider("Seat Y ${(curLink.offsetYNorm * 100).toInt()}%", curLink.offsetYNorm, -0.25f..0.25f) {
                                     applyLink(curLink.copy(offsetYNorm = it))
                                 }
                             }

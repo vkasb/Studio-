@@ -587,7 +587,14 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onApplyVoicePreset = vm::applyVoiceChangerPreset,
                             onSyncAudioWithCharacter = vm::syncAudioWithCharacter,
                             onOpenVoiceAnimDialog = { showVoiceAnimDialog = true },
-                            onOpenFaceRigDialog = { showFaceRigDialog = true }
+                            onOpenFaceRigDialog = { showFaceRigDialog = true },
+                            onSeekTo = vm::seekToKeyframe,
+                            onJumpPrevKeyframe = vm::jumpToPrevKeyframe,
+                            onJumpNextKeyframe = vm::jumpToNextKeyframe,
+                            onDeleteKeyframeAtPlayhead = vm::deleteKeyframeAtPlayhead,
+                            onToggleKeyframeParentAttach = vm::toggleKeyframeParentAttachedAtPlayhead,
+                            onAttachPropToCharacter = vm::attachPropToCharacterBone,
+                            onSetSpriteRigMode = vm::setSpriteRigMode
                         )
                     }
 
@@ -736,7 +743,14 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onApplyVoicePreset = vm::applyVoiceChangerPreset,
                         onSyncAudioWithCharacter = vm::syncAudioWithCharacter,
                         onOpenVoiceAnimDialog = { showVoiceAnimDialog = true },
-                        onOpenFaceRigDialog = { showFaceRigDialog = true }
+                        onOpenFaceRigDialog = { showFaceRigDialog = true },
+                        onSeekTo = vm::seekToKeyframe,
+                        onJumpPrevKeyframe = vm::jumpToPrevKeyframe,
+                        onJumpNextKeyframe = vm::jumpToNextKeyframe,
+                        onDeleteKeyframeAtPlayhead = vm::deleteKeyframeAtPlayhead,
+                        onToggleKeyframeParentAttach = vm::toggleKeyframeParentAttachedAtPlayhead,
+                        onAttachPropToCharacter = vm::attachPropToCharacterBone,
+                        onSetSpriteRigMode = vm::setSpriteRigMode
                     )
                 }
 

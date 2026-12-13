@@ -408,17 +408,18 @@ object StudioStageRenderer {
                 } else null
             }
             if (anchors != null) {
-                val bonePt = when (link.targetBone) {
-                    BoneAttachmentTarget.LEFT_HAND -> anchors.leftHandNorm
-                    BoneAttachmentTarget.RIGHT_HAND -> anchors.rightHandNorm
-                    BoneAttachmentTarget.HEAD -> anchors.headNorm
-                    BoneAttachmentTarget.TORSO, BoneAttachmentTarget.VEHICLE_SEAT -> anchors.torsoNorm
-                    BoneAttachmentTarget.NONE -> anchors.centerXNorm to anchors.centerYNorm
+                val (bonePt, boneAngleDeg) = when (link.targetBone) {
+                    BoneAttachmentTarget.LEFT_HAND -> anchors.leftHandNorm to anchors.leftHandAngleDeg
+                    BoneAttachmentTarget.RIGHT_HAND -> anchors.rightHandNorm to anchors.rightHandAngleDeg
+                    BoneAttachmentTarget.HEAD -> anchors.headNorm to anchors.rotationDeg
+                    BoneAttachmentTarget.TORSO, BoneAttachmentTarget.VEHICLE_SEAT -> anchors.torsoNorm to anchors.rotationDeg
+                    BoneAttachmentTarget.NONE -> (anchors.centerXNorm to anchors.centerYNorm) to anchors.rotationDeg
                 }
                 eval = eval.copy(
                     x = bonePt.first + link.offsetXNorm,
                     y = bonePt.second + link.offsetYNorm,
-                    rotationDeg = eval.rotationDeg + anchors.rotationDeg + link.rotationOffsetDeg,
+                    rotationDeg = eval.rotationDeg + boneAngleDeg + link.rotationOffsetDeg,
+                    flipped = eval.flipped xor anchors.flippedHorizontal,
                     scale = eval.scale * anchors.scale * link.scaleMul.coerceIn(0.25f, 3f)
                 )
             }

@@ -581,6 +581,101 @@ class ExampleUnitTest {
         assertEquals(0.30f, midVoice, 0.001f)
         assertTrue(rampIn in 0.31f..0.99f)
     }
+
+    @Test
+    fun `PNG grid analyzer separates single character cutout from multi-part ChromaToons sheet`() {
+        val w = 100
+        val h = 100
+
+        // 1) Single-character cutout: 1 large connected island in center
+        val singleGrid = BooleanArray(w * h)
+        for (y in 12..88) {
+            for (x in 32..68) {
+                singleGrid[y * w + x] = true
+            }
+        }
+        val singleStats = ChromaToonsSpriteRig.analyzeOpaqueGrid(w, h, singleGrid)
+        assertEquals(1, singleStats.significantIslands)
+        assertTrue(singleStats.largestIslandFrac > 0.99f)
+        assertFalse(ChromaToonsSpriteRig.isMultiPartLayoutFromStats(singleStats))
+
+        // 2) Multi-part ChromaToons sprite sheet: 12 disconnected body/head/limb/mouth islands
+        val sheetGrid = BooleanArray(w * h)
+        val rects = listOf(
+            intArrayOf(8, 8, 22, 22),
+            intArrayOf(30, 8, 44, 22),
+            intArrayOf(52, 8, 70, 32),
+            intArrayOf(78, 8, 92, 24),
+            intArrayOf(8, 36, 22, 54),
+            intArrayOf(30, 36, 44, 54),
+            intArrayOf(52, 36, 66, 54),
+            intArrayOf(78, 36, 92, 54),
+            intArrayOf(8, 66, 24, 86),
+            intArrayOf(32, 66, 48, 86),
+            intArrayOf(56, 66, 72, 86),
+            intArrayOf(78, 66, 92, 86)
+        )
+        rects.forEach { r ->
+            for (y in r[1]..r[3]) {
+                for (x in r[0]..r[2]) {
+                    sheetGrid[y * w + x] = true
+                }
+            }
+        }
+        val sheetStats = ChromaToonsSpriteRig.analyzeOpaqueGrid(w, h, sheetGrid)
+        assertEquals(12, sheetStats.significantIslands)
+        assertTrue(sheetStats.largestIslandFrac < 0.25f)
+        assertTrue(ChromaToonsSpriteRig.isMultiPartLayoutFromStats(sheetStats))
+    }
+
+    @Test
+    fun `keyframe evaluation preserves parentAttached pickup drop and ikOffsets transitions`() {
+        val kfs = listOf(
+            ActivityKeyframe(
+                timeSec = 0f,
+                x = 0.2f,
+                y = 0.5f,
+                rotationDeg = -20f,
+                pose = CharacterPose.STANDING,
+                easing = com.example.model.EasingCurve.EASE_IN_OUT,
+                ikOffsets = com.example.model.BoneIkOffsets(rightHandDx = 0.0f),
+                parentAttached = true
+            ),
+            ActivityKeyframe(
+                timeSec = 2f,
+                x = 0.6f,
+                y = 0.7f,
+                rotationDeg = 40f,
+                pose = CharacterPose.WAVE,
+                easing = com.example.model.EasingCurve.LINEAR,
+                ikOffsets = com.example.model.BoneIkOffsets(rightHandDx = 0.8f),
+                parentAttached = false
+            )
+        )
+        val atHalf = ChromaToonsSpriteRig.evaluateActivity(
+            startTimeSec = 0f, endTimeSec = 5f,
+            startX = 0.2f, startY = 0.5f, endX = 0.2f, endY = 0.5f,
+            baseScale = 1f, baseFlipped = false,
+            basePose = CharacterPose.STANDING, baseHandPose = ChromaHandPose.NEUTRAL,
+            baseSpeaking = false, smoothMotion = false,
+            keyframes = kfs, timeSec = 1f
+        )
+        assertTrue(atHalf.parentAttached)
+        assertEquals(10f, atHalf.rotationDeg, 0.5f)
+        assertEquals(0.4f, atHalf.ikOffsets.rightHandDx, 0.01f)
+
+        val atDrop = ChromaToonsSpriteRig.evaluateActivity(
+            startTimeSec = 0f, endTimeSec = 5f,
+            startX = 0.2f, startY = 0.5f, endX = 0.2f, endY = 0.5f,
+            baseScale = 1f, baseFlipped = false,
+            basePose = CharacterPose.STANDING, baseHandPose = ChromaHandPose.NEUTRAL,
+            baseSpeaking = false, smoothMotion = false,
+            keyframes = kfs, timeSec = 2.5f
+        )
+        assertFalse(atDrop.parentAttached)
+        assertEquals(CharacterPose.WAVE, atDrop.pose)
+        assertEquals(0.8f, atDrop.ikOffsets.rightHandDx, 0.01f)
+    }
 }
 
 

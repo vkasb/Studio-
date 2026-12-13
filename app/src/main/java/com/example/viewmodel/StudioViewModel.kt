@@ -25,6 +25,7 @@ import com.example.model.AspectRatioMode
 import com.example.model.AudioSourceType
 import com.example.model.AudioTrackItem
 import com.example.model.BackgroundMode
+import com.example.model.BoneAttachmentTarget
 import com.example.model.BoneIkOffsets
 import com.example.model.BuiltInPropItem
 import com.example.model.BuiltInVectorScene
@@ -36,10 +37,12 @@ import com.example.model.CharacterTemplate
 import com.example.model.ChromaHandPose
 import com.example.model.ChromaKeyConfig
 import com.example.model.ColorGradingConfig
+import com.example.model.EasingCurve
 import com.example.model.ExportFormat
 import com.example.model.ExportResolutionPreset
 import com.example.model.MouthViseme
 import com.example.model.NormalizedFaceRect
+import com.example.model.ParentLinkConfig
 import com.example.model.PngRigMode
 import com.example.model.ProjectCategory
 import com.example.model.PropLayer
@@ -139,7 +142,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val micRecordSec: StateFlow<Float> = audioEngine.micRecordSec
 
     private var snapModeOverridden = false
-    private val _snapMode = MutableStateFlow(TimelineSnapMode.SNAP)
+    private val _snapMode = MutableStateFlow(TimelineSnapMode.FREE)
     val snapMode: StateFlow<TimelineSnapMode> = _snapMode.asStateFlow()
 
     private val _snapGuideTimeSec = MutableStateFlow<Float?>(null)
@@ -750,6 +753,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val t = _playheadSec.value
         val proj = _project.value
 
+        fun existingEasing(list: List<ActivityKeyframe>): EasingCurve {
+            return list.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing
+                ?: list.lastOrNull { it.timeSec <= t }?.easing
+                ?: EasingCurve.LINEAR
+        }
+
         proj.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
@@ -762,7 +771,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 baseEyeGazeY = sp.eyeGazeY,
                 baseEyebrowRaise = sp.eyebrowRaise,
                 baseEyebrowTiltDeg = sp.eyebrowTiltDeg,
-                baseHeadTiltDeg = sp.headTiltDeg
+                baseHeadTiltDeg = sp.headTiltDeg,
+                baseFlippedVertical = sp.flippedVertical,
+                baseIkOffsets = sp.ikOffsets
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
@@ -771,21 +782,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 scale = eval.scale,
                 rotationDeg = eval.rotationDeg,
                 flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
                 pose = eval.pose,
-                emotion = sp.emotion,
+                emotion = eval.emotion,
                 handPose = eval.handPose,
                 isSpeaking = eval.isSpeaking,
                 viseme = eval.viseme,
                 speakEnergy = eval.speakEnergy,
-                eyeBlink = sp.eyeBlink,
-                eyeGazeX = sp.eyeGazeX,
-                eyeGazeY = sp.eyeGazeY,
-                eyebrowRaise = sp.eyebrowRaise,
-                eyebrowTiltDeg = sp.eyebrowTiltDeg,
-                headTiltDeg = sp.headTiltDeg
+                eyeBlink = eval.eyeBlink,
+                eyeGazeX = eval.eyeGazeX,
+                eyeGazeY = eval.eyeGazeY,
+                eyebrowRaise = eval.eyebrowRaise,
+                eyebrowTiltDeg = eval.eyebrowTiltDeg,
+                headTiltDeg = eval.headTiltDeg,
+                easing = existingEasing(sp.activityKeyframes),
+                ikOffsets = eval.ikOffsets,
+                parentAttached = eval.parentAttached
             )
             upsertSpriteKeyframe(id, kf)
-            if (!_isRecordingActivity.value) showToast("Keyframe added @ ${String.format("%.1fs", t)}")
+            if (!_isRecordingActivity.value) showToast("Keyframe @ ${String.format("%.1fs", t)}")
             return
         }
 
@@ -801,7 +816,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 baseEyeGazeY = ch.eyeGazeY,
                 baseEyebrowRaise = ch.eyebrowRaise,
                 baseEyebrowTiltDeg = ch.eyebrowTiltDeg,
-                baseHeadTiltDeg = ch.headTiltDeg
+                baseHeadTiltDeg = ch.headTiltDeg,
+                baseFlippedVertical = ch.flippedVertical,
+                baseIkOffsets = ch.ikOffsets
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
@@ -810,20 +827,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 scale = eval.scale,
                 rotationDeg = eval.rotationDeg,
                 flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
                 pose = eval.pose,
-                emotion = ch.emotion,
+                emotion = eval.emotion,
                 isSpeaking = eval.isSpeaking,
                 viseme = eval.viseme,
                 speakEnergy = eval.speakEnergy,
-                eyeBlink = ch.eyeBlink,
-                eyeGazeX = ch.eyeGazeX,
-                eyeGazeY = ch.eyeGazeY,
-                eyebrowRaise = ch.eyebrowRaise,
-                eyebrowTiltDeg = ch.eyebrowTiltDeg,
-                headTiltDeg = ch.headTiltDeg
+                eyeBlink = eval.eyeBlink,
+                eyeGazeX = eval.eyeGazeX,
+                eyeGazeY = eval.eyeGazeY,
+                eyebrowRaise = eval.eyebrowRaise,
+                eyebrowTiltDeg = eval.eyebrowTiltDeg,
+                headTiltDeg = eval.headTiltDeg,
+                easing = existingEasing(ch.activityKeyframes),
+                ikOffsets = eval.ikOffsets,
+                parentAttached = eval.parentAttached
             )
             upsertCharacterKeyframe(id, kf)
-            if (!_isRecordingActivity.value) showToast("Keyframe added @ ${String.format("%.1fs", t)}")
+            if (!_isRecordingActivity.value) showToast("Keyframe @ ${String.format("%.1fs", t)}")
             return
         }
 
@@ -831,7 +852,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
                 sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                sh.activityKeyframes, t, sh.rotationDeg
+                sh.activityKeyframes, t, sh.rotationDeg, baseFlippedVertical = sh.flippedVertical
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
@@ -839,7 +860,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 y = eval.y,
                 scale = eval.scale,
                 rotationDeg = eval.rotationDeg,
-                flippedHorizontal = eval.flipped
+                flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
+                easing = existingEasing(sh.activityKeyframes),
+                parentAttached = eval.parentAttached
             )
             upsertShapeKeyframe(id, kf)
             if (!_isRecordingActivity.value) showToast("Shape keyframe @ ${String.format("%.1fs", t)}")
@@ -850,7 +874,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
                 pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                pr.activityKeyframes, t, pr.rotationDeg
+                pr.activityKeyframes, t, pr.rotationDeg, baseFlippedVertical = pr.flippedVertical
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
@@ -858,10 +882,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 y = eval.y,
                 scale = eval.scale,
                 rotationDeg = eval.rotationDeg,
-                flippedHorizontal = eval.flipped
+                flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
+                easing = existingEasing(pr.activityKeyframes),
+                parentAttached = eval.parentAttached
             )
             upsertPropKeyframe(id, kf)
-            if (!_isRecordingActivity.value) showToast("Object keyframe @ ${String.format("%.1fs", t)}")
+            if (!_isRecordingActivity.value) showToast("Prop keyframe @ ${String.format("%.1fs", t)}")
             return
         }
 
@@ -869,7 +896,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
                 vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                vid.activityKeyframes, t, vid.rotationDeg
+                vid.activityKeyframes, t, vid.rotationDeg, baseFlippedVertical = vid.flippedVertical
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
@@ -877,10 +904,105 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 y = eval.y,
                 scale = eval.scale,
                 rotationDeg = eval.rotationDeg,
-                flippedHorizontal = eval.flipped
+                flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
+                easing = existingEasing(vid.activityKeyframes),
+                parentAttached = eval.parentAttached
             )
             upsertVideoKeyframe(id, kf)
             if (!_isRecordingActivity.value) showToast("Video keyframe @ ${String.format("%.1fs", t)}")
+        }
+    }
+
+    fun seekToKeyframe(timeSec: Float) {
+        beginPlayheadScrub()
+        seekTo(timeSec)
+    }
+
+    private fun selectedLayerKeyframes(proj: StudioProject, id: String): List<ActivityKeyframe> {
+        return proj.spriteCharacters.firstOrNull { it.id == id }?.activityKeyframes
+            ?: proj.characters.firstOrNull { it.id == id }?.activityKeyframes
+            ?: proj.props.firstOrNull { it.id == id }?.activityKeyframes
+            ?: proj.shapes.firstOrNull { it.id == id }?.activityKeyframes
+            ?: proj.videos.firstOrNull { it.id == id }?.activityKeyframes
+            ?: emptyList()
+    }
+
+    fun jumpToPrevKeyframe() {
+        val id = _selectedLayerId.value ?: return
+        val t = _playheadSec.value
+        val kfs = selectedLayerKeyframes(_project.value, id).sortedBy { it.timeSec }
+        val target = kfs.lastOrNull { it.timeSec < t - 0.04f }
+        if (target != null) {
+            seekToKeyframe(target.timeSec)
+        } else {
+            showToast("No earlier keyframe")
+        }
+    }
+
+    fun jumpToNextKeyframe() {
+        val id = _selectedLayerId.value ?: return
+        val t = _playheadSec.value
+        val kfs = selectedLayerKeyframes(_project.value, id).sortedBy { it.timeSec }
+        val target = kfs.firstOrNull { it.timeSec > t + 0.04f }
+        if (target != null) {
+            seekToKeyframe(target.timeSec)
+        } else {
+            showToast("No later keyframe")
+        }
+    }
+
+    fun deleteKeyframeAtPlayhead() {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) {
+            showToast("Layer is locked")
+            return
+        }
+        val t = _playheadSec.value
+        val kfs = selectedLayerKeyframes(_project.value, id)
+        val target = kfs.minByOrNull { abs(it.timeSec - t) }
+        if (target == null || abs(target.timeSec - t) > 0.35f) {
+            showToast("Move playhead onto a keyframe to delete")
+            return
+        }
+        val targetTime = target.timeSec
+        updateProject { proj ->
+            proj.copy(
+                spriteCharacters = proj.spriteCharacters.map { if (it.id == id) it.copy(activityKeyframes = it.activityKeyframes.filterNot { k -> k.timeSec == targetTime }) else it },
+                characters = proj.characters.map { if (it.id == id) it.copy(activityKeyframes = it.activityKeyframes.filterNot { k -> k.timeSec == targetTime }) else it },
+                props = proj.props.map { if (it.id == id) it.copy(activityKeyframes = it.activityKeyframes.filterNot { k -> k.timeSec == targetTime }) else it },
+                shapes = proj.shapes.map { if (it.id == id) it.copy(activityKeyframes = it.activityKeyframes.filterNot { k -> k.timeSec == targetTime }) else it },
+                videos = proj.videos.map { if (it.id == id) it.copy(activityKeyframes = it.activityKeyframes.filterNot { k -> k.timeSec == targetTime }) else it }
+            )
+        }
+        showToast("Deleted keyframe @ ${String.format("%.1fs", targetTime)}")
+    }
+
+    fun toggleKeyframeParentAttachedAtPlayhead() {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) return
+        val t = _playheadSec.value
+        val proj = _project.value
+        proj.props.firstOrNull { it.id == id }?.let { pr ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
+                pr.activityKeyframes, t, pr.rotationDeg, baseFlippedVertical = pr.flippedVertical
+            )
+            val nextAttach = !eval.parentAttached
+            val kf = ActivityKeyframe(
+                timeSec = t,
+                x = eval.x,
+                y = eval.y,
+                scale = eval.scale,
+                rotationDeg = eval.rotationDeg,
+                flippedHorizontal = eval.flipped,
+                flippedVertical = eval.flippedVertical,
+                easing = pr.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR,
+                parentAttached = nextAttach
+            )
+            upsertPropKeyframe(id, kf)
+            showToast(if (nextAttach) "Attached @ ${String.format("%.1fs", t)}" else "Detached @ ${String.format("%.1fs", t)}")
         }
     }
 
@@ -1701,7 +1823,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             name = name,
             spriteSheetPath = sheetPath,
             rigMode = rigMode,
-            useCustomFacialOverlay = rigMode == PngRigMode.SINGLE_PNG_FACE_RIG,
+            useCustomFacialOverlay = false,
+            isSpeaking = false,
             headBoxInImage = headBoxInImage,
             mouthBox = mouthBox,
             eyesBox = eyesBox,
@@ -1721,6 +1844,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateProject { it.copy(spriteCharacters = it.spriteCharacters + layer) }
         selectLayer(newId)
         closeSheet()
+    }
+
+    fun setSpriteRigMode(spriteId: String, mode: PngRigMode) {
+        if (isLayerLocked(spriteId)) return
+        updateProject { proj ->
+            proj.copy(spriteCharacters = proj.spriteCharacters.map { sp ->
+                if (sp.id != spriteId) sp
+                else sp.copy(rigMode = mode, useCustomFacialOverlay = false)
+            })
+        }
+        showToast(if (mode == PngRigMode.AUTO_CHROMA_SHEET) "Chroma Sheet Rig enabled" else "Single PNG Rig enabled")
     }
 
     fun updateSelectedSpriteCharacter(transform: (SpriteCharacterLayer) -> SpriteCharacterLayer) {
@@ -1796,6 +1930,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             startY = 0.64f,
             endX = (0.5f + offset).coerceIn(0.15f, 0.85f),
             endY = 0.64f,
+            isSpeaking = false,
             zOrder = maxZ
         )
         updateProject { it.copy(characters = it.characters + layer) }
@@ -2304,11 +2439,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
                         sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                        sp.activityKeyframes, t, sp.rotationDeg
+                        sp.activityKeyframes, t, sp.rotationDeg, sp.emotion, sp.eyeBlink, sp.eyeGazeX, sp.eyeGazeY,
+                        sp.eyebrowRaise, sp.eyebrowTiltDeg, sp.headTiltDeg, sp.flippedVertical, sp.ikOffsets
                     )
+                    val curEasing = sp.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                     upsertSpriteKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(
+                            t, eval.x, eval.y, clamped, eval.rotationDeg,
+                            flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical,
+                            pose = eval.pose, emotion = eval.emotion, handPose = eval.handPose,
+                            isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                            eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                            eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                            easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                        )
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2322,11 +2467,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
                         ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                        ch.activityKeyframes, t, ch.rotationDeg
+                        ch.activityKeyframes, t, ch.rotationDeg, ch.emotion, ch.eyeBlink, ch.eyeGazeX, ch.eyeGazeY,
+                        ch.eyebrowRaise, ch.eyebrowTiltDeg, ch.headTiltDeg, ch.flippedVertical, ch.ikOffsets
                     )
+                    val curEasing = ch.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                     upsertCharacterKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, emotion = ch.emotion, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(
+                            t, eval.x, eval.y, clamped, eval.rotationDeg,
+                            flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical,
+                            pose = eval.pose, emotion = eval.emotion,
+                            isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                            eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                            eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                            easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                        )
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2340,9 +2495,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
                         vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                        vid.activityKeyframes, t, vid.rotationDeg
+                        vid.activityKeyframes, t, vid.rotationDeg, baseFlippedVertical = vid.flippedVertical
                     )
-                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = vid.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(videos = p.videos.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2355,9 +2511,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
                         pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                        pr.activityKeyframes, t, pr.rotationDeg
+                        pr.activityKeyframes, t, pr.rotationDeg, baseFlippedVertical = pr.flippedVertical
                     )
-                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = pr.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(props = p.props.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2370,9 +2527,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
                         sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                        sh.activityKeyframes, t, sh.rotationDeg
+                        sh.activityKeyframes, t, sh.rotationDeg, baseFlippedVertical = sh.flippedVertical
                     )
-                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = sh.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2403,11 +2561,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
                         sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                        sp.activityKeyframes, t, sp.rotationDeg
+                        sp.activityKeyframes, t, sp.rotationDeg, sp.emotion, sp.eyeBlink, sp.eyeGazeX, sp.eyeGazeY,
+                        sp.eyebrowRaise, sp.eyebrowTiltDeg, sp.headTiltDeg, sp.flippedVertical, sp.ikOffsets
                     )
+                    val curEasing = sp.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                     upsertSpriteKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(
+                            t, eval.x, eval.y, eval.scale, signedDeg,
+                            flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical,
+                            pose = eval.pose, emotion = eval.emotion, handPose = eval.handPose,
+                            isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                            eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                            eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                            easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                        )
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2421,11 +2589,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
                         ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                        ch.activityKeyframes, t, ch.rotationDeg
+                        ch.activityKeyframes, t, ch.rotationDeg, ch.emotion, ch.eyeBlink, ch.eyeGazeX, ch.eyeGazeY,
+                        ch.eyebrowRaise, ch.eyebrowTiltDeg, ch.headTiltDeg, ch.flippedVertical, ch.ikOffsets
                     )
+                    val curEasing = ch.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                     upsertCharacterKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, emotion = ch.emotion, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(
+                            t, eval.x, eval.y, eval.scale, signedDeg,
+                            flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical,
+                            pose = eval.pose, emotion = eval.emotion,
+                            isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                            eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                            eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                            easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                        )
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2439,9 +2617,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
                         vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                        vid.activityKeyframes, t, vid.rotationDeg
+                        vid.activityKeyframes, t, vid.rotationDeg, baseFlippedVertical = vid.flippedVertical
                     )
-                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = vid.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(videos = p.videos.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2454,9 +2633,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
                         pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                        pr.activityKeyframes, t, pr.rotationDeg
+                        pr.activityKeyframes, t, pr.rotationDeg, baseFlippedVertical = pr.flippedVertical
                     )
-                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = pr.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(props = p.props.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2469,9 +2649,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val eval = ChromaToonsSpriteRig.evaluateActivity(
                         sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
                         sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                        sh.activityKeyframes, t, sh.rotationDeg
+                        sh.activityKeyframes, t, sh.rotationDeg, baseFlippedVertical = sh.flippedVertical
                     )
-                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
+                    val curEasing = sh.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2498,14 +2679,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val eval = ChromaToonsSpriteRig.evaluateActivity(
                     sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
                     sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                    sp.activityKeyframes, t
+                    sp.activityKeyframes, t, sp.rotationDeg, sp.emotion, sp.eyeBlink, sp.eyeGazeX, sp.eyeGazeY,
+                    sp.eyebrowRaise, sp.eyebrowTiltDeg, sp.headTiltDeg, sp.flippedVertical, sp.ikOffsets
                 )
                 val nx = (eval.x + dxNorm).coerceIn(0.06f, 0.94f)
                 val ny = (eval.y + dyNorm).coerceIn(0.15f, 0.94f)
                 val autoFlip = if (rec && abs(dxNorm) > 0.002f) dxNorm > 0f else eval.flipped
+                val curEasing = sp.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                 upsertSpriteKeyframe(
                     id,
-                    ActivityKeyframe(t, nx, ny, eval.scale, flippedHorizontal = autoFlip, pose = eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                    ActivityKeyframe(
+                        t, nx, ny, eval.scale, eval.rotationDeg,
+                        flippedHorizontal = autoFlip, flippedVertical = eval.flippedVertical,
+                        pose = eval.pose, emotion = eval.emotion, handPose = eval.handPose,
+                        isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                        eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                        eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                        easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                    )
                 )
                 return
             }
@@ -2540,13 +2731,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val eval = ChromaToonsSpriteRig.evaluateActivity(
                     ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
                     ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                    ch.activityKeyframes, t
+                    ch.activityKeyframes, t, ch.rotationDeg, ch.emotion, ch.eyeBlink, ch.eyeGazeX, ch.eyeGazeY,
+                    ch.eyebrowRaise, ch.eyebrowTiltDeg, ch.headTiltDeg, ch.flippedVertical, ch.ikOffsets
                 )
                 val nx = (eval.x + dxNorm).coerceIn(0.06f, 0.94f)
                 val ny = (eval.y + dyNorm).coerceIn(0.15f, 0.94f)
+                val curEasing = ch.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                 upsertCharacterKeyframe(
                     id,
-                    ActivityKeyframe(t, nx, ny, eval.scale, flippedHorizontal = eval.flipped, pose = eval.pose, emotion = ch.emotion, isSpeaking = eval.isSpeaking)
+                    ActivityKeyframe(
+                        t, nx, ny, eval.scale, eval.rotationDeg,
+                        flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical,
+                        pose = eval.pose, emotion = eval.emotion,
+                        isSpeaking = eval.isSpeaking, viseme = eval.viseme, speakEnergy = eval.speakEnergy,
+                        eyeBlink = eval.eyeBlink, eyeGazeX = eval.eyeGazeX, eyeGazeY = eval.eyeGazeY,
+                        eyebrowRaise = eval.eyebrowRaise, eyebrowTiltDeg = eval.eyebrowTiltDeg, headTiltDeg = eval.headTiltDeg,
+                        easing = curEasing, ikOffsets = eval.ikOffsets, parentAttached = eval.parentAttached
+                    )
                 )
                 return
             }
@@ -2581,13 +2782,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val eval = ChromaToonsSpriteRig.evaluateActivity(
                     sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
                     sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                    sh.activityKeyframes, t, sh.rotationDeg
+                    sh.activityKeyframes, t, sh.rotationDeg, baseFlippedVertical = sh.flippedVertical
                 )
                 val nx = (eval.x + dxNorm).coerceIn(0.05f, 0.95f)
                 val ny = (eval.y + dyNorm).coerceIn(0.05f, 0.95f)
+                val curEasing = sh.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                 upsertShapeKeyframe(
                     id,
-                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped)
+                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached)
                 )
                 return
             }
@@ -2618,17 +2820,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         proj.props.firstOrNull { it.id == id }?.let { pr ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
+                pr.activityKeyframes, t, pr.rotationDeg, baseFlippedVertical = pr.flippedVertical
+            )
+            // When attached to a character hand/bone, dragging on stage directly adjusts grip offset!
+            if (!pr.parentLink.parentLayerId.isNullOrBlank() &&
+                pr.parentLink.targetBone != BoneAttachmentTarget.NONE &&
+                eval.parentAttached
+            ) {
+                updateProject(recordUndo = false) { p ->
+                    p.copy(props = p.props.map { item ->
+                        if (item.id != id) item
+                        else item.copy(
+                            parentLink = item.parentLink.copy(
+                                offsetXNorm = (item.parentLink.offsetXNorm + dxNorm).coerceIn(-0.45f, 0.45f),
+                                offsetYNorm = (item.parentLink.offsetYNorm + dyNorm).coerceIn(-0.45f, 0.45f)
+                            )
+                        )
+                    })
+                }
+                return
+            }
             if (rec || pr.activityKeyframes.isNotEmpty()) {
-                val eval = ChromaToonsSpriteRig.evaluateActivity(
-                    pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
-                    pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                    pr.activityKeyframes, t, pr.rotationDeg
-                )
                 val nx = (eval.x + dxNorm).coerceIn(0.05f, 0.95f)
                 val ny = (eval.y + dyNorm).coerceIn(0.05f, 0.95f)
+                val curEasing = pr.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                 upsertPropKeyframe(
                     id,
-                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped)
+                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached)
                 )
                 return
             }
@@ -2663,13 +2884,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val eval = ChromaToonsSpriteRig.evaluateActivity(
                     vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
                     vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                    vid.activityKeyframes, t, vid.rotationDeg
+                    vid.activityKeyframes, t, vid.rotationDeg, baseFlippedVertical = vid.flippedVertical
                 )
                 val nx = (eval.x + dxNorm).coerceIn(0.05f, 0.95f)
                 val ny = (eval.y + dyNorm).coerceIn(0.05f, 0.95f)
+                val curEasing = vid.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                 upsertVideoKeyframe(
                     id,
-                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped)
+                    ActivityKeyframe(t, nx, ny, eval.scale, rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, easing = curEasing, parentAttached = eval.parentAttached)
                 )
                 return
             }
@@ -2894,6 +3116,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Added ${item.name} prop")
     }
 
+    fun attachPropToCharacterBone(propId: String, charId: String?, bone: BoneAttachmentTarget) {
+        if (isLayerLocked(propId)) {
+            showToast("Prop layer is locked")
+            return
+        }
+        updateProject { proj ->
+            if (charId.isNullOrBlank() || bone == BoneAttachmentTarget.NONE) {
+                proj.copy(props = proj.props.map {
+                    if (it.id == propId) it.copy(parentLink = ParentLinkConfig()) else it
+                })
+            } else {
+                val charZ = proj.spriteCharacters.firstOrNull { it.id == charId }?.zOrder
+                    ?: proj.characters.firstOrNull { it.id == charId }?.zOrder
+                    ?: 1
+                proj.copy(props = proj.props.map { pr ->
+                    if (pr.id != propId) pr
+                    else pr.copy(
+                        zOrder = maxOf(pr.zOrder, charZ + 1),
+                        parentLink = pr.parentLink.copy(
+                            parentLayerId = charId,
+                            targetBone = bone,
+                            offsetXNorm = 0f,
+                            offsetYNorm = 0f
+                        )
+                    )
+                })
+            }
+        }
+        showToast(if (charId.isNullOrBlank() || bone == BoneAttachmentTarget.NONE) "Prop detached" else "Held in ${bone.label}")
+    }
+
     fun updateSelectedProp(transform: (PropLayer) -> PropLayer) {
         val id = _selectedLayerId.value ?: return
         if (isLayerLocked(id)) {
@@ -2907,20 +3160,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (pr.id != id) pr
                 else {
                     val updated = transform(pr)
-                    if (rec || updated.activityKeyframes.isNotEmpty()) {
+                    val keyPropChanged = updated.scale != pr.scale ||
+                        updated.rotationDeg != pr.rotationDeg ||
+                        updated.flippedHorizontal != pr.flippedHorizontal ||
+                        updated.flippedVertical != pr.flippedVertical ||
+                        updated.startX != pr.startX ||
+                        updated.startY != pr.startY ||
+                        updated.endX != pr.endX ||
+                        updated.endY != pr.endY
+                    if ((rec || (updated.activityKeyframes.isNotEmpty() && keyPropChanged)) && updated.activityKeyframes == pr.activityKeyframes) {
                         val eval = ChromaToonsSpriteRig.evaluateActivity(
                             updated.startTimeSec, updated.endTimeSec, updated.startX, updated.startY,
                             updated.endX, updated.endY, updated.scale, updated.flippedHorizontal,
                             CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, updated.smoothMotion,
-                            updated.activityKeyframes, t, updated.rotationDeg
+                            updated.activityKeyframes, t, updated.rotationDeg, baseFlippedVertical = updated.flippedVertical
                         )
+                        val curEasing = updated.activityKeyframes.firstOrNull { abs(it.timeSec - t) < 0.08f }?.easing ?: EasingCurve.LINEAR
                         val kf = ActivityKeyframe(
                             timeSec = t,
                             x = eval.x,
                             y = eval.y,
                             scale = if (updated.scale != pr.scale) updated.scale else eval.scale,
                             rotationDeg = if (updated.rotationDeg != pr.rotationDeg) updated.rotationDeg else eval.rotationDeg,
-                            flippedHorizontal = if (updated.flippedHorizontal != pr.flippedHorizontal) updated.flippedHorizontal else eval.flipped
+                            flippedHorizontal = if (updated.flippedHorizontal != pr.flippedHorizontal) updated.flippedHorizontal else eval.flipped,
+                            flippedVertical = if (updated.flippedVertical != pr.flippedVertical) updated.flippedVertical else eval.flippedVertical,
+                            easing = curEasing,
+                            parentAttached = eval.parentAttached
                         )
                         val filtered = updated.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
                         updated.copy(activityKeyframes = (filtered + kf).sortedBy { it.timeSec })

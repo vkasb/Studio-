@@ -232,32 +232,53 @@ internal fun DraggableClipSpan(
                     }
                 )
             }
-            .pointerInput(clipId) {
-                var dragStartSec = 0f
-                var cumDx = 0f
-                detectDragGesturesAfterLongPress(
-                    onDragStart = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        curOnSelect()
-                        if (curLocked) {
-                            curOnLongPress()
-                        } else {
+            .pointerInput(clipId, isSelected, isLocked) {
+                if (isSelected && !isLocked) {
+                    var dragStartSec = 0f
+                    var cumDx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            curOnSelect()
                             curOnDragStart(clipId)
                             dragStartSec = curStart
                             cumDx = 0f
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        if (!curLocked) {
-                            cumDx += dragAmount.x
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            cumDx += dragAmount
                             val deltaSec = (cumDx / curTrackWidthPx) * curDur
                             curOnMoveClip(clipId, (dragStartSec + deltaSec).coerceAtLeast(0f), curTrackWidthPx)
-                        }
-                    },
-                    onDragEnd = { curOnDragEnd() },
-                    onDragCancel = { curOnDragEnd() }
-                )
+                        },
+                        onDragEnd = { curOnDragEnd() },
+                        onDragCancel = { curOnDragEnd() }
+                    )
+                } else {
+                    var dragStartSec = 0f
+                    var cumDx = 0f
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            curOnSelect()
+                            if (curLocked) {
+                                curOnLongPress()
+                            } else {
+                                curOnDragStart(clipId)
+                                dragStartSec = curStart
+                                cumDx = 0f
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            if (!curLocked) {
+                                cumDx += dragAmount.x
+                                val deltaSec = (cumDx / curTrackWidthPx) * curDur
+                                curOnMoveClip(clipId, (dragStartSec + deltaSec).coerceAtLeast(0f), curTrackWidthPx)
+                            }
+                        },
+                        onDragEnd = { curOnDragEnd() },
+                        onDragCancel = { curOnDragEnd() }
+                    )
+                }
             }
             .testTag("timeline_clip_$clipId")
     ) {

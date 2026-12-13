@@ -83,7 +83,20 @@ data class ResolvedCharacterAnchors(
     val torsoNorm: Pair<Float, Float>,
     val leftHandNorm: Pair<Float, Float>,
     val rightHandNorm: Pair<Float, Float>,
+    val leftHandAngleDeg: Float = 0f,
+    val rightHandAngleDeg: Float = 0f,
+    val flippedHorizontal: Boolean = false,
     val ikHandles: List<IkJointHandle>
+)
+
+data class PngComponentStats(
+    val significantIslands: Int,
+    val totalOpaquePixels: Int,
+    val largestIslandFrac: Float,
+    val contentLeftFrac: Float,
+    val contentTopFrac: Float,
+    val contentRightFrac: Float,
+    val contentBottomFrac: Float
 )
 
 data class PngImportProfile(
@@ -185,9 +198,9 @@ object ChromaToonsSpriteRig {
     }
 
     fun inspectPngImportProfile(context: Context?, path: String): PngImportProfile {
-        val defaultMouth = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f)
-        val defaultEyes = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f)
-        val defaultBrows = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f)
+        val defaultMouth = NormalizedFaceRect(0.50f, 0.78f, 0.16f, 0.085f)
+        val defaultEyes = NormalizedFaceRect(0.50f, 0.50f, 0.34f, 0.13f)
+        val defaultBrows = NormalizedFaceRect(0.50f, 0.36f, 0.36f, 0.09f)
         val defaultHead = NormalizedFaceRect(0.50f, 0.24f, 0.38f, 0.28f)
 
         if (path == BUNDLED_SAMPLE_QUEEN) {
@@ -195,9 +208,9 @@ object ChromaToonsSpriteRig {
                 aspect = 1.0f,
                 mode = PngRigMode.AUTO_CHROMA_SHEET,
                 headBoxInImage = NormalizedFaceRect(0.50f, 0.50f, 1.0f, 1.0f),
-                mouthBox = defaultMouth,
-                eyesBox = defaultEyes,
-                eyebrowsBox = defaultBrows
+                mouthBox = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f),
+                eyesBox = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f),
+                eyebrowsBox = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f)
             )
         }
 
@@ -207,8 +220,8 @@ object ChromaToonsSpriteRig {
         val h = opts.outHeight.coerceAtLeast(1)
         val aspect = w.toFloat() / h.toFloat()
 
-        val sample = loadDownsampledForAnalysis(path, maxEdge = 256)
-        val isMultiPartSheet = if (sample != null && abs(aspect - 1.0f) <= 0.14f && w >= 512 && h >= 512) {
+        val sample = loadDownsampledForAnalysis(path, maxEdge = 220)
+        val isMultiPartSheet = if (sample != null && w >= 220 && h >= 220) {
             isLikelyChromaToonsMultiPartSheet(sample)
         } else {
             false
@@ -247,35 +260,130 @@ object ChromaToonsSpriteRig {
         return runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
     }
 
+    /**
+     * Pure-Kotlin connected-component analyzer over an opaque pixel grid so unit tests
+     * and Android bitmap inspection share the exact same sheet-vs-single classification.
+     */
+    fun analyzeOpaqueGrid(width: Int, height: Int, opaqueGrid: BooleanArray): PngComponentStats {
+        if (width <= 0 || height <= 0 || opaqueGrid.size < width * height) {
+            return PngComponentStats(0, 0, 1f, 0f, 0f, 1f, 1f)
+        }
+        var minX = width
+        var maxX = -1
+        var minY = height
+        var maxY = -1
+        var totalOpaque = 0
+        for (y in 0 until height) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                if (opaqueGrid[rowOff + x]) {
+                    totalOpaque++
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (totalOpaque == 0) {
+            return PngComponentStats(0, 0, 1f, 0f, 0f, 1f, 1f)
+        }
+
+        val visited = BooleanArray(width * height)
+        val queue = IntArray(width * height)
+        val islandSizes = ArrayList<Int>(32)
+        val dxs = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
+        val dys = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
+
+        for (y in minY..maxY) {
+            for (x in minX..maxX) {
+                val startIdx = y * width + x
+                if (!opaqueGrid[startIdx] || visited[startIdx]) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = startIdx
+                visited[startIdx] = true
+                while (head < tail) {
+                    val cur = queue[head++]
+                    val cx = cur % width
+                    val cy = cur / width
+                    for (k in 0 until 8) {
+                        val nx = cx + dxs[k]
+                        val ny = cy + dys[k]
+                        if (nx in minX..maxX && ny in minY..maxY) {
+                            val nIdx = ny * width + nx
+                            if (opaqueGrid[nIdx] && !visited[nIdx]) {
+                                visited[nIdx] = true
+                                queue[tail++] = nIdx
+                            }
+                        }
+                    }
+                }
+                islandSizes.add(tail)
+            }
+        }
+
+        val minSignificantPx = maxOf(4, (totalOpaque * 0.003f).toInt())
+        val significant = islandSizes.filter { it >= minSignificantPx }
+        val largest = significant.maxOrNull() ?: islandSizes.maxOrNull() ?: totalOpaque
+        val largestFrac = (largest.toFloat() / totalOpaque.toFloat()).coerceIn(0f, 1f)
+
+        return PngComponentStats(
+            significantIslands = significant.size,
+            totalOpaquePixels = totalOpaque,
+            largestIslandFrac = largestFrac,
+            contentLeftFrac = minX.toFloat() / width.toFloat(),
+            contentTopFrac = minY.toFloat() / height.toFloat(),
+            contentRightFrac = (maxX + 1).toFloat() / width.toFloat(),
+            contentBottomFrac = (maxY + 1).toFloat() / height.toFloat()
+        )
+    }
+
+    fun isMultiPartLayoutFromStats(stats: PngComponentStats, zonesHit: Int = 0, leftGutterOcc: Float = 1f): Boolean {
+        if (stats.totalOpaquePixels <= 0) return false
+        if (stats.significantIslands >= 7 && stats.largestIslandFrac < 0.48f) return true
+        if (stats.significantIslands >= 4 && stats.largestIslandFrac < 0.58f && zonesHit >= 3 && leftGutterOcc < 0.30f) return true
+        return false
+    }
+
     private fun isLikelyChromaToonsMultiPartSheet(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val opaqueGrid = BooleanArray(w * h) { i -> ((pixels[i] ushr 24) and 0xFF) > 22 }
+        val stats = analyzeOpaqueGrid(w, h, opaqueGrid)
+
+        val bLeft = stats.contentLeftFrac
+        val bTop = stats.contentTopFrac
+        val bSpanW = (stats.contentRightFrac - stats.contentLeftFrac).coerceAtLeast(0.1f)
+        val bSpanH = (stats.contentBottomFrac - stats.contentTopFrac).coerceAtLeast(0.1f)
+
         fun regionDensity(u1: Float, v1: Float, u2: Float, v2: Float): Float {
-            val x0 = (u1 * bmp.width).toInt().coerceIn(0, bmp.width - 1)
-            val y0 = (v1 * bmp.height).toInt().coerceIn(0, bmp.height - 1)
-            val x1 = (u2 * bmp.width).toInt().coerceIn(x0 + 1, bmp.width)
-            val y1 = (v2 * bmp.height).toInt().coerceIn(y0 + 1, bmp.height)
+            val x0 = ((bLeft + u1 * bSpanW) * w).toInt().coerceIn(0, w - 1)
+            val y0 = ((bTop + v1 * bSpanH) * h).toInt().coerceIn(0, h - 1)
+            val x1 = ((bLeft + u2 * bSpanW) * w).toInt().coerceIn(x0 + 1, w)
+            val y1 = ((bTop + v2 * bSpanH) * h).toInt().coerceIn(y0 + 1, h)
             var opaque = 0
             var total = 0
             for (y in y0 until y1 step 2) {
+                val rowOff = y * w
                 for (x in x0 until x1 step 2) {
                     total++
-                    if (((bmp.getPixel(x, y) ushr 24) and 0xFF) > 22) opaque++
+                    if (opaqueGrid[rowOff + x]) opaque++
                 }
             }
             return if (total > 0) opaque.toFloat() / total.toFloat() else 0f
         }
 
-        // Standard ChromaToons sheets pack distinct parts at:
-        // center torso (0.34..0.60, 0.03..0.46), left mouths (0.02..0.09, 0.28..0.63),
-        // bottom-left heads (0.04..0.22, 0.62..0.98), far-right legs (0.84..0.98, 0.16..0.75),
-        // separated by transparent gutter columns (0.24..0.29 and 0.78..0.83).
-        val torsoOcc = regionDensity(0.34f, 0.04f, 0.60f, 0.45f)
-        val mouthsOcc = regionDensity(0.02f, 0.28f, 0.09f, 0.63f)
-        val headsOcc = regionDensity(0.04f, 0.62f, 0.22f, 0.96f)
-        val legsOcc = regionDensity(0.84f, 0.16f, 0.98f, 0.74f)
-        val leftGutterOcc = regionDensity(0.22f, 0.05f, 0.26f, 0.50f)
+        val torsoOcc = regionDensity(0.32f, 0.02f, 0.62f, 0.48f)
+        val mouthsOcc = regionDensity(0.01f, 0.25f, 0.11f, 0.65f)
+        val headsOcc = regionDensity(0.02f, 0.58f, 0.24f, 0.99f)
+        val legsOcc = regionDensity(0.80f, 0.14f, 0.99f, 0.78f)
+        val leftGutterOcc = regionDensity(0.22f, 0.05f, 0.27f, 0.50f)
 
-        val zonesHit = listOf(torsoOcc > 0.08f, mouthsOcc > 0.06f, headsOcc > 0.12f, legsOcc > 0.08f).count { it }
-        return zonesHit >= 3 && leftGutterOcc < 0.28f
+        val zonesHit = listOf(torsoOcc > 0.05f, mouthsOcc > 0.04f, headsOcc > 0.08f, legsOcc > 0.05f).count { it }
+        return isMultiPartLayoutFromStats(stats, zonesHit, leftGutterOcc)
     }
 
     private fun detectHeadBoxInSinglePng(bmp: Bitmap): NormalizedFaceRect {
@@ -301,11 +409,16 @@ object ChromaToonsSpriteRig {
         val charH = (maxY - minY + 1).toFloat()
         val charW = (maxX - minX + 1).toFloat()
         val isWholeBody = charH >= charW * 1.15f
-        val headHeightFrac = if (isWholeBody) 0.27f else 0.46f
+        val headHeightFrac = if (isWholeBody) 0.29f else 0.46f
         val headTopY = minY.toFloat()
         val headBotY = (minY + charH * headHeightFrac).coerceAtMost(maxY.toFloat())
+        val headSpanY = (headBotY - headTopY).coerceAtLeast(1f)
 
-        // Compute horizontal bounding extent inside the top head slice
+        // Focus horizontal centering on the mid-to-lower face band (42%..88% of head height)
+        // so side hair, buns, or ears don't shift the mouth off the lips.
+        val faceY0 = (headTopY + headSpanY * 0.42f).toInt().coerceIn(0, h - 1)
+        val faceY1 = (headTopY + headSpanY * 0.88f).toInt().coerceIn(faceY0, h - 1)
+
         var hMinX = w
         var hMaxX = -1
         var sumX = 0L
@@ -315,19 +428,33 @@ object ChromaToonsSpriteRig {
                 if (((bmp.getPixel(x, y) ushr 24) and 0xFF) > 20) {
                     if (x < hMinX) hMinX = x
                     if (x > hMaxX) hMaxX = x
+                }
+            }
+        }
+        var fMinX = w
+        var fMaxX = -1
+        for (y in faceY0..faceY1) {
+            for (x in minX..maxX) {
+                if (((bmp.getPixel(x, y) ushr 24) and 0xFF) > 20) {
+                    if (x < fMinX) fMinX = x
+                    if (x > fMaxX) fMaxX = x
                     sumX += x
                     count++
                 }
             }
         }
-        val headCxPx = if (count > 0) sumX.toFloat() / count.toFloat() else (minX + maxX) / 2f
-        val headWPx = if (hMaxX > hMinX) (hMaxX - hMinX + 1).toFloat() * 0.92f else charW * 0.55f
+        val faceMidX = if (fMaxX > fMinX) (fMinX + fMaxX) * 0.5f else (minX + maxX) * 0.5f
+        val faceCentroidX = if (count > 0) sumX.toFloat() / count.toFloat() else faceMidX
+        val headCxPx = faceMidX * 0.55f + faceCentroidX * 0.45f
+        val faceWPx = if (fMaxX > fMinX) (fMaxX - fMinX + 1).toFloat() else charW * 0.52f
+        val fullHeadWPx = if (hMaxX > hMinX) (hMaxX - hMinX + 1).toFloat() * 0.90f else faceWPx
+        val headWPx = (faceWPx * 0.55f + fullHeadWPx * 0.45f).coerceAtLeast(w * 0.16f)
         val headHPx = (headBotY - headTopY).coerceAtLeast(h * 0.16f)
 
         return clampHeadBox(
             NormalizedFaceRect(
                 x = headCxPx / w.toFloat(),
-                y = (headTopY + headHPx * 0.52f) / h.toFloat(),
+                y = (headTopY + headHPx * 0.51f) / h.toFloat(),
                 w = headWPx / w.toFloat(),
                 h = headHPx / h.toFloat()
             )
@@ -360,52 +487,91 @@ object ChromaToonsSpriteRig {
         }
     }
 
-    private fun sliceChromaToonsSheet(src: Bitmap): SlicedChromaSheet {
+    private fun findSheetOpaqueBounds(src: Bitmap): android.graphics.Rect {
         val w = src.width
         val h = src.height
+        val step = maxOf(1, maxOf(w, h) / 256)
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h step step) {
+            for (x in 0 until w step step) {
+                if (((src.getPixel(x, y) ushr 24) and 0xFF) > 18) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX <= minX || maxY <= minY) return android.graphics.Rect(0, 0, w, h)
+        // If margins are tiny (< 2.5%), keep full sheet coords to preserve canonical layout
+        val padX = (w * 0.025f).toInt()
+        val padY = (h * 0.025f).toInt()
+        return if (minX <= padX && minY <= padY && (w - 1 - maxX) <= padX && (h - 1 - maxY) <= padY) {
+            android.graphics.Rect(0, 0, w, h)
+        } else {
+            android.graphics.Rect(
+                (minX - step).coerceAtLeast(0),
+                (minY - step).coerceAtLeast(0),
+                (maxX + step + 1).coerceAtMost(w),
+                (maxY + step + 1).coerceAtMost(h)
+            )
+        }
+    }
+
+    private fun sliceChromaToonsSheet(src: Bitmap): SlicedChromaSheet {
+        val bounds = findSheetOpaqueBounds(src)
+        val bLeft = bounds.left
+        val bTop = bounds.top
+        val bw = bounds.width().coerceAtLeast(1)
+        val bh = bounds.height().coerceAtLeast(1)
 
         fun cropZone(u1: Float, v1: Float, u2: Float, v2: Float): Bitmap? {
-            val left = (u1 * w).toInt().coerceIn(0, w - 1)
-            val top = (v1 * h).toInt().coerceIn(0, h - 1)
-            val right = (u2 * w).toInt().coerceIn(left + 1, w)
-            val bottom = (v2 * h).toInt().coerceIn(top + 1, h)
+            val left = (bLeft + u1 * bw).toInt().coerceIn(0, src.width - 1)
+            val top = (bTop + v1 * bh).toInt().coerceIn(0, src.height - 1)
+            val right = (bLeft + u2 * bw).toInt().coerceIn(left + 1, src.width)
+            val bottom = (bTop + v2 * bh).toInt().coerceIn(top + 1, src.height)
             val sub = Bitmap.createBitmap(src, left, top, right - left, bottom - top)
             return trimTransparent(sub)
         }
 
-        val torso = cropZone(0.32f, 0.01f, 0.62f, 0.49f)
-        val torsoPxH = (torso?.height ?: (h * 0.43f).toInt()).coerceAtLeast(1)
+        val torso = cropZone(0.30f, 0.00f, 0.64f, 0.50f)
+            ?: cropZone(0.28f, 0.00f, 0.70f, 0.55f)
+        val torsoPxH = (torso?.height ?: (bh * 0.43f).toInt()).coerceAtLeast(1)
         val torsoAspect = torso?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.42f
 
-        val headOpen = cropZone(0.04f, 0.62f, 0.22f, 0.79f)
-        val headBlink = cropZone(0.04f, 0.80f, 0.22f, 0.98f) ?: headOpen
+        val headOpen = cropZone(0.02f, 0.60f, 0.24f, 0.80f)
+            ?: cropZone(0.00f, 0.55f, 0.28f, 0.82f)
+        val headBlink = cropZone(0.02f, 0.80f, 0.24f, 1.00f) ?: headOpen
         val headH = headOpen?.height ?: (torsoPxH * 0.28f).toInt()
         val headAspect = headOpen?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.73f
         val headRatio = (headH.toFloat() / torsoPxH.toFloat()).coerceIn(0.24f, 0.44f)
 
-        val mClosed = cropZone(0.02f, 0.28f, 0.09f, 0.36f)
-        val mHalf = cropZone(0.02f, 0.38f, 0.09f, 0.45f)
-        val mWide = cropZone(0.02f, 0.47f, 0.09f, 0.54f)
-        val mRound = cropZone(0.02f, 0.56f, 0.09f, 0.63f)
+        val mClosed = cropZone(0.01f, 0.27f, 0.10f, 0.36f)
+        val mHalf = cropZone(0.01f, 0.37f, 0.10f, 0.45f)
+        val mWide = cropZone(0.01f, 0.46f, 0.10f, 0.54f)
+        val mRound = cropZone(0.01f, 0.55f, 0.10f, 0.63f)
         val mouths = listOfNotNull(mClosed, mHalf, mWide, mRound)
 
-        val upperArmL = cropZone(0.26f, 0.56f, 0.39f, 0.72f)?.let { analyzeLimbPart(it, torsoPxH) }
-        val upperArmR = (cropZone(0.42f, 0.56f, 0.56f, 0.72f) ?: upperArmL?.bmp)?.let { analyzeLimbPart(it, torsoPxH) }
-        val forearmL = cropZone(0.26f, 0.80f, 0.37f, 0.94f)?.let { analyzeLimbPart(it, torsoPxH) }
-        val forearmR = (cropZone(0.42f, 0.80f, 0.54f, 0.94f) ?: forearmL?.bmp)?.let { analyzeLimbPart(it, torsoPxH) }
+        val upperArmL = cropZone(0.25f, 0.54f, 0.40f, 0.73f)?.let { analyzeLimbPart(it, torsoPxH) }
+        val upperArmR = (cropZone(0.41f, 0.54f, 0.57f, 0.73f) ?: upperArmL?.bmp)?.let { analyzeLimbPart(it, torsoPxH) }
+        val forearmL = cropZone(0.25f, 0.78f, 0.38f, 0.96f)?.let { analyzeLimbPart(it, torsoPxH) }
+        val forearmR = (cropZone(0.41f, 0.78f, 0.56f, 0.96f) ?: forearmL?.bmp)?.let { analyzeLimbPart(it, torsoPxH) }
 
-        val legL = cropZone(0.84f, 0.16f, 0.98f, 0.36f)?.let { analyzeLimbPart(it, torsoPxH, clampAngleDeg = 22f) }
-        val legR = (cropZone(0.84f, 0.55f, 0.98f, 0.75f) ?: legL?.bmp)?.let { analyzeLimbPart(it, torsoPxH, clampAngleDeg = 22f) }
+        val legL = cropZone(0.82f, 0.14f, 1.00f, 0.38f)?.let { analyzeLimbPart(it, torsoPxH, clampAngleDeg = 22f) }
+        val legR = (cropZone(0.82f, 0.53f, 1.00f, 0.77f) ?: legL?.bmp)?.let { analyzeLimbPart(it, torsoPxH, clampAngleDeg = 22f) }
 
         val handMap = mutableMapOf<ChromaHandPose, LimbPart>()
-        cropZone(0.68f, 0.18f, 0.78f, 0.29f)?.let { handMap[ChromaHandPose.NEUTRAL] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
-        cropZone(0.67f, 0.38f, 0.78f, 0.48f)?.let { handMap[ChromaHandPose.POINT] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
-        cropZone(0.68f, 0.00f, 0.78f, 0.09f)?.let { handMap[ChromaHandPose.RAISED] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
-        cropZone(0.11f, 0.09f, 0.20f, 0.17f)?.let { handMap[ChromaHandPose.OPEN_PALM] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 25f) }
-        cropZone(0.16f, 0.36f, 0.26f, 0.56f)?.let { handMap[ChromaHandPose.SWORD] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 12f) }
-        cropZone(0.63f, 0.56f, 0.75f, 0.68f)?.let { handMap[ChromaHandPose.CUP] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 15f) }
+        cropZone(0.66f, 0.17f, 0.79f, 0.30f)?.let { handMap[ChromaHandPose.NEUTRAL] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
+        cropZone(0.66f, 0.37f, 0.79f, 0.49f)?.let { handMap[ChromaHandPose.POINT] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
+        cropZone(0.66f, 0.00f, 0.79f, 0.11f)?.let { handMap[ChromaHandPose.RAISED] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
+        cropZone(0.10f, 0.08f, 0.21f, 0.18f)?.let { handMap[ChromaHandPose.OPEN_PALM] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 25f) }
+        cropZone(0.15f, 0.35f, 0.27f, 0.57f)?.let { handMap[ChromaHandPose.SWORD] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 12f) }
+        cropZone(0.62f, 0.55f, 0.76f, 0.69f)?.let { handMap[ChromaHandPose.CUP] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 15f) }
         if (!handMap.containsKey(ChromaHandPose.NEUTRAL)) {
-            cropZone(0.83f, 0.76f, 0.94f, 0.89f)?.let { handMap[ChromaHandPose.NEUTRAL] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
+            cropZone(0.82f, 0.75f, 0.96f, 0.91f)?.let { handMap[ChromaHandPose.NEUTRAL] = analyzeLimbPart(it, torsoPxH, clampAngleDeg = 20f) }
         }
 
         val neckX = torso?.let { detectSliceCentroidX(it, 0.08f, 0.22f) } ?: 0.46f
@@ -699,6 +865,142 @@ object ChromaToonsSpriteRig {
         return toScreen(localDst) to toScreen(localHead)
     }
 
+    private data class SpriteArmAngles(
+        val backArmAngle: Float,
+        val backElbowBend: Float,
+        val frontArmAngle: Float,
+        val frontElbowBend: Float
+    )
+
+    private fun computeSpriteBodyTransform(
+        eval: EvaluatedTransform,
+        effTime: Float
+    ): Triple<Float, Float, Float> {
+        val strideSpeed = when (eval.pose) {
+            CharacterPose.RUN -> 13.0f
+            CharacterPose.WALK -> 6.5f
+            CharacterPose.DANCE -> 7.5f
+            else -> if (eval.isMoving) 6.5f else 0f
+        }
+        val legPhase = if (strideSpeed > 0f) effTime * strideSpeed else 0f
+        val bounceY = when (eval.pose) {
+            CharacterPose.JUMP -> -32f - abs(sin(effTime * 4.5f)) * 18f
+            CharacterPose.DANCE -> abs(sin(effTime * 7.5f)) * -9f
+            CharacterPose.FALL -> 34f
+            CharacterPose.SLEEP -> 58f
+            CharacterPose.SEATED_PADMASANA -> 22f
+            CharacterPose.WALK -> abs(sin(legPhase)) * -4.5f
+            CharacterPose.RUN -> abs(sin(legPhase)) * -9.0f
+            CharacterPose.LAUGH -> sin(effTime * 12f) * 3.5f
+            CharacterPose.CRY -> sin(effTime * 9f) * 2.5f
+            CharacterPose.DRIVING_PUSHING -> sin(effTime * 16f) * 1.6f
+            CharacterPose.STANDING -> sin(effTime * 2.0f) * 1.0f
+            else -> if (strideSpeed > 0f) abs(sin(legPhase)) * -5f else sin(effTime * 2.0f) * 1.2f
+        } + eval.ikOffsets.torsoDy * 24f
+
+        val torsoTilt = eval.rotationDeg + when (eval.pose) {
+            CharacterPose.RUN -> -11f
+            CharacterPose.WALK -> -3f
+            CharacterPose.DRIVING_PUSHING -> -14f
+            CharacterPose.ANGRY_POSE -> 5f
+            CharacterPose.PUNCH -> -14f
+            CharacterPose.KICK -> 12f
+            CharacterPose.FALL -> 66f
+            CharacterPose.SLEEP -> 88f
+            CharacterPose.LAUGH -> 7f + sin(effTime * 10f) * 5f
+            CharacterPose.CRY -> -8f
+            CharacterPose.THINKING -> -4f
+            CharacterPose.JUMP -> -6f
+            CharacterPose.DANCE -> sin(effTime * 3.8f) * 7f
+            else -> 0f
+        }
+        return Triple(legPhase, bounceY, torsoTilt)
+    }
+
+    private fun computeSpriteArmAngles(
+        pose: CharacterPose,
+        handPose: ChromaHandPose,
+        animTimeSec: Float,
+        legPhase: Float,
+        speakEnergy: Float,
+        ik: BoneIkOffsets,
+        isMoving: Boolean
+    ): SpriteArmAngles {
+        val backArmAngle = when (pose) {
+            CharacterPose.PUNCH -> 18f
+            CharacterPose.WAVE -> -12f
+            CharacterPose.POINT -> 14f
+            CharacterPose.JUMP -> -130f
+            CharacterPose.LAUGH -> -22f + sin(animTimeSec * 10f) * 12f
+            CharacterPose.CRY -> 46f
+            CharacterPose.THINKING -> 8f
+            CharacterPose.SCARED -> 44f
+            CharacterPose.DRIVING_PUSHING -> 64f
+            CharacterPose.ANGRY_POSE -> -28f
+            CharacterPose.DANCE -> -36f - sin(animTimeSec * 7.5f) * 26f
+            CharacterPose.TALK -> 16f + sin(animTimeSec * 5.2f) * (10f + speakEnergy * 14f)
+            CharacterPose.RUN -> -sin(legPhase) * 38f
+            CharacterPose.WALK -> -sin(legPhase) * 16f
+            CharacterPose.STANDING -> if (speakEnergy > 0.05f) 10f + sin(animTimeSec * 5.2f) * (8f + speakEnergy * 10f) else 4f
+            else -> if (isMoving) -sin(legPhase) * 16f else 6f
+        } + ik.leftElbowDx * 55f + ik.leftHandDx * 35f
+
+        val backElbowBend = when (pose) {
+            CharacterPose.RUN -> 68f
+            CharacterPose.CRY -> 108f
+            CharacterPose.SCARED -> 86f
+            CharacterPose.DRIVING_PUSHING -> 26f
+            CharacterPose.TALK -> 32f + sin(animTimeSec * 6.5f) * (12f + speakEnergy * 14f)
+            CharacterPose.DANCE -> 45f
+            CharacterPose.STANDING -> if (speakEnergy > 0.05f) 24f + sin(animTimeSec * 6.2f) * (10f + speakEnergy * 12f) else 6f
+            else -> 18f
+        } + ik.leftHandDy * -55f + ik.leftElbowDy * 25f
+
+        val frontArmAngle = when (pose) {
+            CharacterPose.PUNCH -> 86f
+            CharacterPose.POINT -> 84f
+            CharacterPose.WAVE -> 136f + sin(animTimeSec * 9.0f) * 24f
+            CharacterPose.JUMP -> 132f
+            CharacterPose.LAUGH -> 24f + sin(animTimeSec * 10f) * 14f
+            CharacterPose.CRY -> 48f
+            CharacterPose.THINKING -> 28f
+            CharacterPose.SCARED -> 52f
+            CharacterPose.DRIVING_PUSHING -> 68f
+            CharacterPose.ANGRY_POSE -> 56f + sin(animTimeSec * 10f) * 8f
+            CharacterPose.DANCE -> 42f + sin(animTimeSec * 7.5f) * 28f
+            CharacterPose.TALK -> 28f + sin(animTimeSec * 7.5f) * (14f + speakEnergy * 18f)
+            CharacterPose.RUN -> sin(legPhase) * 38f
+            CharacterPose.WALK -> sin(legPhase) * 16f
+            CharacterPose.STANDING -> when {
+                handPose == ChromaHandPose.RAISED || handPose == ChromaHandPose.SWORD -> 38f
+                speakEnergy > 0.05f -> 20f + sin(animTimeSec * 7.2f) * (10f + speakEnergy * 16f)
+                else -> -4f
+            }
+            else -> if (isMoving) sin(legPhase) * 16f else -4f
+        } + ik.rightElbowDx * 55f + ik.rightHandDx * 35f
+
+        val frontElbowBend = when (pose) {
+            CharacterPose.STANDING -> when {
+                handPose == ChromaHandPose.CUP -> 58f
+                speakEnergy > 0.05f -> 34f + sin(animTimeSec * 8.2f) * (12f + speakEnergy * 14f)
+                else -> 8f
+            }
+            CharacterPose.PUNCH, CharacterPose.POINT -> 6f
+            CharacterPose.WAVE -> 28f + sin(animTimeSec * 9.0f) * 14f
+            CharacterPose.THINKING -> 114f
+            CharacterPose.CRY -> 110f
+            CharacterPose.SCARED -> 82f
+            CharacterPose.DRIVING_PUSHING -> 24f
+            CharacterPose.RUN -> 72f
+            CharacterPose.WALK -> 16f
+            CharacterPose.TALK -> 42f + sin(animTimeSec * 8.5f) * (16f + speakEnergy * 14f)
+            CharacterPose.DANCE -> 44f + sin(animTimeSec * 7.5f) * 16f
+            else -> 18f
+        } + ik.rightHandDy * -55f + ik.rightElbowDy * 25f
+
+        return SpriteArmAngles(backArmAngle, backElbowBend, frontArmAngle, frontElbowBend)
+    }
+
     fun computeSpriteBoneAnchors(
         layer: SpriteCharacterLayer,
         eval: EvaluatedTransform,
@@ -707,6 +1009,7 @@ object ChromaToonsSpriteRig {
         animTimeSec: Float
     ): ResolvedCharacterAnchors {
         val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
+        val effTime = animTimeSec * layer.speed.coerceIn(0.25f, 3.0f)
         val baseScale = (minOf(stageWidth, stageHeight) / 460f) * eval.scale * animState.scaleMul * layer.rigProportionScale
         val cx = (eval.x + animState.offsetXNorm) * stageWidth
         val cy = (eval.y + animState.offsetYNorm) * stageHeight
@@ -714,25 +1017,128 @@ object ChromaToonsSpriteRig {
         val sy = if (eval.flippedVertical) -baseScale else baseScale
         val ik = eval.ikOffsets
 
+        val (legPhase, bounceY, torsoTilt) = computeSpriteBodyTransform(eval, effTime)
+        val rootX = cx + ik.torsoDx * 24f * baseScale
+        val rootY = cy + bounceY * baseScale
+
         fun localToNorm(lx: Float, ly: Float): Pair<Float, Float> {
-            val rad = eval.rotationDeg * PI / 180.0
+            val rad = torsoTilt * PI / 180.0
             val rx = lx * cos(rad).toFloat() - ly * sin(rad).toFloat()
             val ry = lx * sin(rad).toFloat() + ly * cos(rad).toFloat()
-            return ((cx + rx * sx) / stageWidth.coerceAtLeast(1f)) to ((cy + ry * sy) / stageHeight.coerceAtLeast(1f))
+            return ((rootX + rx * sx) / stageWidth.coerceAtLeast(1f)) to ((rootY + ry * sy) / stageHeight.coerceAtLeast(1f))
         }
 
-        val torsoOffX = ik.torsoDx * 26f
-        val torsoOffY = ik.torsoDy * 26f
-        val headPt = localToNorm(torsoOffX + layer.headOffsetX + ik.headDx * 36f, -108f + torsoOffY + layer.headOffsetY + ik.headDy * 36f)
-        val torsoPt = localToNorm(torsoOffX, -20f + torsoOffY)
-        val lElbowPt = localToNorm(-26f - layer.armOffsetX + torsoOffX + ik.leftElbowDx * 36f, -22f + layer.armOffsetY + torsoOffY + ik.leftElbowDy * 36f)
-        val lHandPt = localToNorm(-36f - layer.armOffsetX + torsoOffX + ik.leftHandDx * 44f, 18f + layer.armOffsetY + torsoOffY + ik.leftHandDy * 44f)
-        val rElbowPt = localToNorm(26f + layer.armOffsetX + torsoOffX + ik.rightElbowDx * 36f, -22f + layer.armOffsetY + torsoOffY + ik.rightElbowDy * 36f)
-        val rHandPt = localToNorm(36f + layer.armOffsetX + torsoOffX + ik.rightHandDx * 44f, 18f + layer.armOffsetY + torsoOffY + ik.rightHandDy * 44f)
-        val lKneePt = localToNorm(-14f + ik.leftKneeDx * 36f, 44f + layer.legOffsetY + ik.leftKneeDy * 36f)
-        val lFootPt = localToNorm(-16f + ik.leftFootDx * 44f, 92f + layer.legOffsetY + ik.leftFootDy * 44f)
-        val rKneePt = localToNorm(14f + ik.rightKneeDx * 36f, 44f + layer.legOffsetY + ik.rightKneeDy * 36f)
-        val rFootPt = localToNorm(16f + ik.rightFootDx * 44f, 92f + layer.legOffsetY + ik.rightFootDy * 44f)
+        if (layer.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG) {
+            val bmp = fullBitmapCache[layer.spriteSheetPath]
+            val aspect = bmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.65f
+            val drawH = 266f
+            val drawW = (drawH * aspect).coerceIn(90f, 340f)
+            val hBox = clampHeadBox(layer.headBoxInImage)
+            val headPt = localToNorm(
+                -drawW / 2f + hBox.x * drawW + layer.headOffsetX + ik.headDx * 28f,
+                -155f + hBox.y * drawH + layer.headOffsetY + ik.headDy * 28f
+            )
+            val torsoPt = localToNorm(0f, -20f)
+            val lElbowPt = localToNorm(-drawW * 0.28f - layer.armOffsetX + ik.leftElbowDx * 30f, -40f + layer.armOffsetY + ik.leftElbowDy * 30f)
+            val lHandPt = localToNorm(-drawW * 0.34f - layer.armOffsetX + ik.leftHandDx * 38f, -8f + layer.armOffsetY + ik.leftHandDy * 38f)
+            val rElbowPt = localToNorm(drawW * 0.28f + layer.armOffsetX + ik.rightElbowDx * 30f, -40f + layer.armOffsetY + ik.rightElbowDy * 30f)
+            val rHandPt = localToNorm(drawW * 0.34f + layer.armOffsetX + ik.rightHandDx * 38f, -8f + layer.armOffsetY + ik.rightHandDy * 38f)
+            val lKneePt = localToNorm(-drawW * 0.14f + ik.leftKneeDx * 30f, 50f + layer.legOffsetY + ik.leftKneeDy * 30f)
+            val lFootPt = localToNorm(-drawW * 0.16f + ik.leftFootDx * 36f, 98f + layer.legOffsetY + ik.leftFootDy * 36f)
+            val rKneePt = localToNorm(drawW * 0.14f + ik.rightKneeDx * 30f, 50f + layer.legOffsetY + ik.rightKneeDy * 30f)
+            val rFootPt = localToNorm(drawW * 0.16f + ik.rightFootDx * 36f, 98f + layer.legOffsetY + ik.rightFootDy * 36f)
+
+            return ResolvedCharacterAnchors(
+                layerId = layer.id,
+                centerXNorm = eval.x + animState.offsetXNorm,
+                centerYNorm = eval.y + animState.offsetYNorm,
+                scale = eval.scale * animState.scaleMul,
+                rotationDeg = eval.rotationDeg,
+                headNorm = headPt,
+                torsoNorm = torsoPt,
+                leftHandNorm = lHandPt,
+                rightHandNorm = rHandPt,
+                leftHandAngleDeg = if (eval.flipped) -torsoTilt else torsoTilt,
+                rightHandAngleDeg = if (eval.flipped) -torsoTilt else torsoTilt,
+                flippedHorizontal = eval.flipped,
+                ikHandles = listOf(
+                    IkJointHandle(IkJointKind.HEAD, headPt.first, headPt.second),
+                    IkJointHandle(IkJointKind.TORSO, torsoPt.first, torsoPt.second),
+                    IkJointHandle(IkJointKind.LEFT_ELBOW, lElbowPt.first, lElbowPt.second),
+                    IkJointHandle(IkJointKind.LEFT_HAND, lHandPt.first, lHandPt.second),
+                    IkJointHandle(IkJointKind.RIGHT_ELBOW, rElbowPt.first, rElbowPt.second),
+                    IkJointHandle(IkJointKind.RIGHT_HAND, rHandPt.first, rHandPt.second),
+                    IkJointHandle(IkJointKind.LEFT_KNEE, lKneePt.first, lKneePt.second),
+                    IkJointHandle(IkJointKind.LEFT_FOOT, lFootPt.first, lFootPt.second),
+                    IkJointHandle(IkJointKind.RIGHT_KNEE, rKneePt.first, rKneePt.second),
+                    IkJointHandle(IkJointKind.RIGHT_FOOT, rFootPt.first, rFootPt.second)
+                )
+            )
+        }
+
+        val sheet = sheetCache[layer.spriteSheetPath]
+        val torsoH = 166f
+        val torsoW = torsoH * (sheet?.torsoAspect ?: 0.42f)
+        val torsoTop = -92f
+        val torsoBottom = torsoTop + torsoH
+
+        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.pose == CharacterPose.LAUGH || eval.speakEnergy > 0.02f
+        val speakEnergy = when {
+            eval.speakEnergy > 0.02f -> eval.speakEnergy.coerceIn(0f, 1f)
+            talkActive -> 0.45f
+            else -> 0f
+        }
+        val armAngles = computeSpriteArmAngles(eval.pose, eval.handPose, effTime, legPhase, speakEnergy, ik, eval.isMoving)
+
+        fun armForwardKinematics(
+            shoulderX: Float,
+            shoulderY: Float,
+            upperAngleDeg: Float,
+            elbowBendDeg: Float,
+            upperPart: LimbPart?,
+            forePart: LimbPart?
+        ): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+            val upperLen = if (upperPart != null) (torsoH * upperPart.boneHeightRatioToTorso).coerceIn(22f, 38f) else 28f
+            val foreLen = if (forePart != null) (torsoH * forePart.boneHeightRatioToTorso).coerceIn(20f, 34f) else 24f
+            val uRad = (upperAngleDeg + 90f) * PI / 180.0
+            val elbowX = shoulderX + cos(uRad).toFloat() * (upperLen * 0.90f)
+            val elbowY = shoulderY + sin(uRad).toFloat() * (upperLen * 0.90f)
+            val fRad = (upperAngleDeg + elbowBendDeg + 90f) * PI / 180.0
+            val handX = elbowX + cos(fRad).toFloat() * (foreLen * 0.88f)
+            val handY = elbowY + sin(fRad).toFloat() * (foreLen * 0.88f)
+            return (elbowX to elbowY) to (handX to handY)
+        }
+
+        val (lElbowLocal, lHandLocal) = armForwardKinematics(
+            shoulderX = -torsoW * 0.25f - layer.armOffsetX,
+            shoulderY = torsoTop + torsoH * 0.24f + layer.armOffsetY,
+            upperAngleDeg = armAngles.backArmAngle,
+            elbowBendDeg = armAngles.backElbowBend,
+            upperPart = sheet?.upperArmLeft,
+            forePart = sheet?.forearmLeft
+        )
+        val (rElbowLocal, rHandLocal) = armForwardKinematics(
+            shoulderX = torsoW * 0.20f + layer.armOffsetX,
+            shoulderY = torsoTop + torsoH * 0.25f + layer.armOffsetY,
+            upperAngleDeg = armAngles.frontArmAngle,
+            elbowBendDeg = armAngles.frontElbowBend,
+            upperPart = sheet?.upperArmRight,
+            forePart = sheet?.forearmRight
+        )
+
+        val headPt = localToNorm(layer.headOffsetX + ik.headDx * 26f, torsoTop + torsoH * 0.15f - 28f + layer.headOffsetY + ik.headDy * 26f)
+        val torsoPt = localToNorm(0f, -20f)
+        val lElbowPt = localToNorm(lElbowLocal.first, lElbowLocal.second)
+        val lHandPt = localToNorm(lHandLocal.first, lHandLocal.second)
+        val rElbowPt = localToNorm(rElbowLocal.first, rElbowLocal.second)
+        val rHandPt = localToNorm(rHandLocal.first, rHandLocal.second)
+        val lKneePt = localToNorm(-torsoW * 0.16f + ik.leftKneeDx * 16f, torsoBottom + 12f + layer.legOffsetY + ik.leftKneeDy * 16f)
+        val lFootPt = localToNorm(-torsoW * 0.16f + ik.leftFootDx * 36f, torsoBottom + 44f + layer.legOffsetY + ik.leftFootDy * 36f)
+        val rKneePt = localToNorm(torsoW * 0.16f + ik.rightKneeDx * 16f, torsoBottom + 12f + layer.legOffsetY + ik.rightKneeDy * 16f)
+        val rFootPt = localToNorm(torsoW * 0.16f + ik.rightFootDx * 36f, torsoBottom + 44f + layer.legOffsetY + ik.rightFootDy * 36f)
+
+        val rawLHandRot = torsoTilt + armAngles.backArmAngle + armAngles.backElbowBend
+        val rawRHandRot = torsoTilt + armAngles.frontArmAngle + armAngles.frontElbowBend
 
         return ResolvedCharacterAnchors(
             layerId = layer.id,
@@ -744,6 +1150,9 @@ object ChromaToonsSpriteRig {
             torsoNorm = torsoPt,
             leftHandNorm = lHandPt,
             rightHandNorm = rHandPt,
+            leftHandAngleDeg = if (eval.flipped) -rawLHandRot else rawLHandRot,
+            rightHandAngleDeg = if (eval.flipped) -rawRHandRot else rawRHandRot,
+            flippedHorizontal = eval.flipped,
             ikHandles = listOf(
                 IkJointHandle(IkJointKind.HEAD, headPt.first, headPt.second),
                 IkJointHandle(IkJointKind.TORSO, torsoPt.first, torsoPt.second),
@@ -982,48 +1391,51 @@ object ChromaToonsSpriteRig {
         canvas.drawBitmap(fullBmp, null, dst, bitmapPaint)
 
         // Eyes & Eyebrows strictly bound inside headRect!
-        val showFacialOverlay = layer.useCustomFacialOverlay ||
+        val activeGazeOrBrow = layer.useCustomFacialOverlay ||
             abs(eval.eyeGazeX) > 0.06f ||
             abs(eval.eyeGazeY) > 0.06f ||
             abs(eval.eyebrowRaise) > 0.06f ||
-            abs(eval.eyebrowTiltDeg) > 1f ||
-            isBlinking
+            abs(eval.eyebrowTiltDeg) > 1f
 
-        if (showFacialOverlay) {
+        if (activeGazeOrBrow || isBlinking) {
             val browsBox = clampFaceRect(layer.eyebrowsBox)
             val eyesBox = clampFaceRect(layer.eyesBox)
-            drawOverlayEyebrows(
-                canvas = canvas,
-                left = headRect.left + (browsBox.x - browsBox.w / 2f) * headW,
-                top = headRect.top + (browsBox.y - browsBox.h / 2f) * headH,
-                right = headRect.left + (browsBox.x + browsBox.w / 2f) * headW,
-                bottom = headRect.top + (browsBox.y + browsBox.h / 2f) * headH,
-                emotion = eval.emotion,
-                eyebrowRaise = eval.eyebrowRaise,
-                eyebrowTiltDeg = eval.eyebrowTiltDeg
-            )
-            drawOverlayEyes(
-                canvas = canvas,
-                left = headRect.left + (eyesBox.x - eyesBox.w / 2f) * headW,
-                top = headRect.top + (eyesBox.y - eyesBox.h / 2f) * headH,
-                right = headRect.left + (eyesBox.x + eyesBox.w / 2f) * headW,
-                bottom = headRect.top + (eyesBox.y + eyesBox.h / 2f) * headH,
-                isBlinking = isBlinking,
-                eyeGazeX = eval.eyeGazeX,
-                eyeGazeY = eval.eyeGazeY,
-                emotion = eval.emotion,
-                drawFullSclera = layer.useCustomFacialOverlay
-            )
+            if (activeGazeOrBrow) {
+                drawOverlayEyebrows(
+                    canvas = canvas,
+                    left = headRect.left + (browsBox.x - browsBox.w / 2f) * headW,
+                    top = headRect.top + (browsBox.y - browsBox.h / 2f) * headH,
+                    right = headRect.left + (browsBox.x + browsBox.w / 2f) * headW,
+                    bottom = headRect.top + (browsBox.y + browsBox.h / 2f) * headH,
+                    emotion = eval.emotion,
+                    eyebrowRaise = eval.eyebrowRaise,
+                    eyebrowTiltDeg = eval.eyebrowTiltDeg
+                )
+            }
+            if (activeGazeOrBrow || isBlinking) {
+                drawOverlayEyes(
+                    canvas = canvas,
+                    left = headRect.left + (eyesBox.x - eyesBox.w / 2f) * headW,
+                    top = headRect.top + (eyesBox.y - eyesBox.h / 2f) * headH,
+                    right = headRect.left + (eyesBox.x + eyesBox.w / 2f) * headW,
+                    bottom = headRect.top + (eyesBox.y + eyesBox.h / 2f) * headH,
+                    isBlinking = isBlinking,
+                    eyeGazeX = eval.eyeGazeX,
+                    eyeGazeY = eval.eyeGazeY,
+                    emotion = eval.emotion,
+                    drawFullSclera = layer.useCustomFacialOverlay
+                )
+            }
         }
 
-        // Mouth strictly anchored inside Head Bone rect with natural proportions (~20% head width) + calibration offsets
+        // Mouth strictly anchored inside Head Bone rect with natural proportions + calibration offsets
         val mBox = clampFaceRect(layer.mouthBox)
         val rawMCx = headRect.left + (mBox.x + layer.mouthOffsetX.coerceIn(-0.40f, 0.40f)) * headW
         val rawMCy = headRect.top + (mBox.y + layer.mouthOffsetY.coerceIn(-0.40f, 0.40f)) * headH
-        val mW = (mBox.w * layer.mouthWidthScale.coerceIn(0.4f, 2.2f) * headW).coerceIn(7f, headW * 0.45f)
-        val mH = (mBox.h * layer.mouthHeightScale.coerceIn(0.4f, 2.2f) * headH).coerceIn(4f, headH * 0.28f)
-        val mCx = rawMCx.coerceIn(headRect.left + mW * 0.5f, headRect.right - mW * 0.5f)
-        val mCy = rawMCy.coerceIn(headRect.top + mH * 0.5f, headRect.bottom - mH * 0.2f)
+        val mW = (mBox.w * layer.mouthWidthScale.coerceIn(0.4f, 2.2f) * headW).coerceIn(6f, headW * 0.42f)
+        val mH = (mBox.h * layer.mouthHeightScale.coerceIn(0.4f, 2.2f) * headH).coerceIn(4f, headH * 0.26f)
+        val mCx = rawMCx.coerceIn(headRect.left + mW * 0.45f, headRect.right - mW * 0.45f)
+        val mCy = rawMCy.coerceIn(headRect.top + mH * 0.45f, headRect.bottom - mH * 0.15f)
         val mouthRect = RectF(mCx - mW / 2f, mCy - mH / 2f, mCx + mW / 2f, mCy + mH / 2f)
 
         val customMouthPath = layer.customVisemePaths[viseme.name]
@@ -1033,7 +1445,7 @@ object ChromaToonsSpriteRig {
         if (customMouthBmp != null) {
             canvas.drawBitmap(customMouthBmp, null, mouthRect, bitmapPaint)
         } else if (eval.pose != CharacterPose.SLEEP &&
-            (speakEnergy > 0.03f || viseme != MouthViseme.NEUTRAL || layer.useCustomFacialOverlay)
+            (speakEnergy > 0.04f || viseme != MouthViseme.NEUTRAL && viseme != MouthViseme.CLOSED || layer.useCustomFacialOverlay)
         ) {
             drawProceduralMouthViseme(
                 canvas = canvas,

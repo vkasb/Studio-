@@ -30,6 +30,178 @@ object VectorCharacterRenderer {
         strokeJoin = Paint.Join.ROUND
     }
 
+    private data class VectorPoseKinematics(
+        val effTime: Float,
+        val isMoving: Boolean,
+        val walkPhase: Float,
+        val walkBob: Float,
+        val spectralFloat: Float,
+        val breathBob: Float,
+        val bodyTilt: Float,
+        val shoulderHalfW: Float,
+        val waistHalfW: Float,
+        val leftLegSwing: Float,
+        val rightLegSwing: Float,
+        val leftArmAngle: Float,
+        val rightArmAngle: Float,
+        val speakEnergy: Float,
+        val talkActive: Boolean
+    )
+
+    private fun computeVectorKinematics(
+        template: CharacterTemplate,
+        eval: EvaluatedTransform,
+        speed: Float,
+        animTimeSec: Float,
+        audioAmplitude: Float
+    ): VectorPoseKinematics {
+        val effTime = animTimeSec * speed.coerceIn(0.25f, 3.0f)
+        val isMoving = (eval.isMoving || eval.pose == CharacterPose.WALK || eval.pose == CharacterPose.RUN) &&
+            eval.pose != CharacterPose.SEATED_PADMASANA &&
+            eval.pose != CharacterPose.SLEEP &&
+            template.silhouette != GenderSilhouette.SPECTRAL
+
+        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.pose == CharacterPose.LAUGH || eval.speakEnergy > 0.02f
+        val speakEnergy = when {
+            eval.speakEnergy > 0.02f -> eval.speakEnergy.coerceIn(0f, 1f)
+            eval.pose == CharacterPose.LAUGH -> (0.55f + 0.42f * abs(sin(effTime * 11f))).coerceIn(0f, 1f)
+            talkActive && audioAmplitude > 0.02f -> audioAmplitude.coerceIn(0f, 1f)
+            talkActive -> (0.28f + 0.62f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+        val walkSpeed = when (eval.pose) {
+            CharacterPose.RUN -> 13.0f
+            CharacterPose.WALK -> 6.5f
+            CharacterPose.DANCE -> 7.5f
+            else -> 6.5f
+        }
+        val walkPhase = if (isMoving || eval.pose == CharacterPose.DANCE) effTime * walkSpeed else 0f
+        val walkBob = when (eval.pose) {
+            CharacterPose.JUMP -> -34f - abs(sin(effTime * 4.5f)) * 18f
+            CharacterPose.DANCE -> abs(sin(effTime * 7.5f)) * -9f
+            CharacterPose.FALL -> 38f
+            CharacterPose.SLEEP -> 62f
+            CharacterPose.LAUGH -> sin(effTime * 12f) * 3.5f
+            CharacterPose.CRY -> sin(effTime * 9f) * 2.5f
+            CharacterPose.DRIVING_PUSHING -> sin(effTime * 16f) * 1.6f
+            CharacterPose.RUN -> abs(sin(walkPhase)) * -9f
+            CharacterPose.WALK -> abs(sin(walkPhase)) * -4.5f
+            else -> if (isMoving) abs(sin(walkPhase)) * -5f else 0f
+        } + eval.ikOffsets.torsoDy * 24f
+        val spectralFloat = if (template.silhouette == GenderSilhouette.SPECTRAL) sin(effTime * 3.2f) * 12f else 0f
+        val breathBob = sin(effTime * 2.0f) * 1.2f
+
+        val bodyTilt = eval.rotationDeg + when (eval.pose) {
+            CharacterPose.RUN -> 11f
+            CharacterPose.WALK -> 3f
+            CharacterPose.DRIVING_PUSHING -> 14f
+            CharacterPose.FALL -> -62f
+            CharacterPose.SLEEP -> -88f
+            CharacterPose.PUNCH -> 12f
+            CharacterPose.KICK -> -12f
+            CharacterPose.LAUGH -> -7f + sin(effTime * 10f) * 5f
+            CharacterPose.CRY -> 8f
+            CharacterPose.THINKING -> 4f
+            CharacterPose.JUMP -> 6f
+            CharacterPose.DANCE -> sin(effTime * 3.8f) * 8f
+            else -> 0f
+        }
+
+        val shoulderHalfW = when (template.silhouette) {
+            GenderSilhouette.MUSCULAR_GIANT -> 36f
+            GenderSilhouette.FEMININE -> 23f
+            GenderSilhouette.SLENDER_MYSTIC -> 25f
+            GenderSilhouette.ROBOTIC -> 32f
+            else -> 29f
+        }
+        val waistHalfW = when (template.silhouette) {
+            GenderSilhouette.MUSCULAR_GIANT -> 26f
+            GenderSilhouette.FEMININE -> 17f
+            else -> 22f
+        }
+
+        val ik = eval.ikOffsets
+        val legAmplitude = if (eval.pose == CharacterPose.RUN) 38f else 22f
+        val leftLegSwing = when {
+            eval.pose == CharacterPose.KICK -> -58f
+            eval.pose == CharacterPose.JUMP -> 26f
+            eval.pose == CharacterPose.SCARED -> sin(effTime * 24f) * 7f
+            eval.pose == CharacterPose.DRIVING_PUSHING -> -16f
+            isMoving -> sin(walkPhase) * legAmplitude
+            else -> 0f
+        } + ik.leftFootDx * 44f + ik.leftKneeDx * 22f
+
+        val rightLegSwing = when {
+            eval.pose == CharacterPose.KICK -> 12f
+            eval.pose == CharacterPose.JUMP -> -26f
+            eval.pose == CharacterPose.SCARED -> -sin(effTime * 24f) * 7f
+            eval.pose == CharacterPose.DRIVING_PUSHING -> 16f
+            isMoving -> -sin(walkPhase) * legAmplitude
+            else -> 0f
+        } + ik.rightFootDx * 44f + ik.rightKneeDx * 22f
+
+        val gestureWave = if (speakEnergy > 0.04f || eval.pose == CharacterPose.TALK) {
+            sin(effTime * 8.5f) * (10f + speakEnergy * 26f)
+        } else if (eval.pose == CharacterPose.STANDING) {
+            0f
+        } else {
+            sin(effTime * 2.1f) * 3f
+        }
+        val armAmplitude = if (eval.pose == CharacterPose.RUN) 36f else 18f
+        val leftArmAngle = when {
+            isMoving -> -sin(walkPhase) * armAmplitude + 10f
+            eval.pose == CharacterPose.JUMP -> 132f
+            eval.pose == CharacterPose.WAVE -> 18f
+            eval.pose == CharacterPose.POINT -> 10f
+            eval.pose == CharacterPose.LAUGH -> 30f + sin(effTime * 10f) * 14f
+            eval.pose == CharacterPose.CRY -> 126f
+            eval.pose == CharacterPose.THINKING -> 12f
+            eval.pose == CharacterPose.SCARED -> 118f
+            eval.pose == CharacterPose.DRIVING_PUSHING -> -64f
+            eval.pose == CharacterPose.DANCE -> 28f + sin(effTime * 7.5f) * 26f
+            speakEnergy > 0.04f || eval.pose == CharacterPose.TALK -> 10f + gestureWave * 0.50f
+            eval.pose == CharacterPose.STANDING -> 6f
+            else -> 12f + gestureWave * 0.45f
+        } + ik.leftHandDx * 55f + ik.leftElbowDx * 30f
+
+        val rightArmAngle = when {
+            eval.pose == CharacterPose.SEATED_PADMASANA -> -18f - gestureWave * 0.2f
+            isMoving -> sin(walkPhase) * armAmplitude - 10f
+            eval.pose == CharacterPose.JUMP -> -132f
+            eval.pose == CharacterPose.WAVE -> -138f + sin(effTime * 9f) * 24f
+            eval.pose == CharacterPose.POINT -> -86f
+            eval.pose == CharacterPose.LAUGH -> -30f - sin(effTime * 10f) * 14f
+            eval.pose == CharacterPose.CRY -> -126f
+            eval.pose == CharacterPose.THINKING -> -118f
+            eval.pose == CharacterPose.SCARED -> -118f
+            eval.pose == CharacterPose.DRIVING_PUSHING -> -68f
+            eval.pose == CharacterPose.DANCE -> -28f - sin(effTime * 7.5f) * 26f
+            eval.pose == CharacterPose.PUNCH -> -78f
+            speakEnergy > 0.04f || eval.pose == CharacterPose.TALK -> -14f - gestureWave
+            eval.pose == CharacterPose.STANDING -> -6f
+            else -> -16f - gestureWave
+        } + ik.rightHandDx * 55f + ik.rightElbowDx * 30f
+
+        return VectorPoseKinematics(
+            effTime = effTime,
+            isMoving = isMoving,
+            walkPhase = walkPhase,
+            walkBob = walkBob,
+            spectralFloat = spectralFloat,
+            breathBob = breathBob,
+            bodyTilt = bodyTilt,
+            shoulderHalfW = shoulderHalfW,
+            waistHalfW = waistHalfW,
+            leftLegSwing = leftLegSwing,
+            rightLegSwing = rightLegSwing,
+            leftArmAngle = leftArmAngle,
+            rightArmAngle = rightArmAngle,
+            speakEnergy = speakEnergy,
+            talkActive = talkActive
+        )
+    }
+
     fun computeVectorBoneAnchors(
         layer: CharacterLayer,
         eval: EvaluatedTransform,
@@ -37,33 +209,50 @@ object VectorCharacterRenderer {
         stageHeight: Float,
         animTimeSec: Float
     ): ResolvedCharacterAnchors {
+        val template = BuiltInCatalog.findCharacter(layer.templateId)
         val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
+        val kin = computeVectorKinematics(template, eval, layer.speed, animTimeSec, 0f)
         val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale * animState.scaleMul
-        val cx = (eval.x + animState.offsetXNorm) * stageWidth
-        val cy = (eval.y + animState.offsetYNorm) * stageHeight
+        val ik = eval.ikOffsets
+        val rootX = (eval.x + animState.offsetXNorm) * stageWidth + ik.torsoDx * 24f * baseScale
+        val rootY = (eval.y + animState.offsetYNorm) * stageHeight + (kin.walkBob + kin.spectralFloat + kin.breathBob) * baseScale
         val sx = if (eval.flipped) -baseScale else baseScale
         val sy = if (eval.flippedVertical) -baseScale else baseScale
-        val ik = eval.ikOffsets
 
         fun localToNorm(lx: Float, ly: Float): Pair<Float, Float> {
-            val rad = eval.rotationDeg * PI / 180.0
+            val rad = kin.bodyTilt * PI / 180.0
             val rx = lx * cos(rad).toFloat() - ly * sin(rad).toFloat()
             val ry = lx * sin(rad).toFloat() + ly * cos(rad).toFloat()
-            return ((cx + rx * sx) / stageWidth.coerceAtLeast(1f)) to ((cy + ry * sy) / stageHeight.coerceAtLeast(1f))
+            return ((rootX + rx * sx) / stageWidth.coerceAtLeast(1f)) to ((rootY + ry * sy) / stageHeight.coerceAtLeast(1f))
         }
 
-        val torsoOffX = ik.torsoDx * 24f
-        val torsoOffY = ik.torsoDy * 24f
-        val headPt = localToNorm(torsoOffX + ik.headDx * 30f, -124f + torsoOffY + ik.headDy * 30f)
-        val torsoPt = localToNorm(torsoOffX, -42f + torsoOffY)
-        val lElbowPt = localToNorm(-30f + torsoOffX + ik.leftElbowDx * 32f, -48f + torsoOffY + ik.leftElbowDy * 32f)
-        val lHandPt = localToNorm(-36f + torsoOffX + ik.leftHandDx * 40f, -14f + torsoOffY + ik.leftHandDy * 40f)
-        val rElbowPt = localToNorm(30f + torsoOffX + ik.rightElbowDx * 32f, -48f + torsoOffY + ik.rightElbowDy * 32f)
-        val rHandPt = localToNorm(36f + torsoOffX + ik.rightHandDx * 40f, -14f + torsoOffY + ik.rightHandDy * 40f)
-        val lKneePt = localToNorm(-14f + ik.leftKneeDx * 32f, 38f + ik.leftKneeDy * 32f)
-        val lFootPt = localToNorm(-14f + ik.leftFootDx * 40f, 82f + ik.leftFootDy * 40f)
-        val rKneePt = localToNorm(14f + ik.rightKneeDx * 32f, 38f + ik.rightKneeDy * 32f)
-        val rFootPt = localToNorm(14f + ik.rightFootDx * 40f, 82f + ik.rightFootDy * 40f)
+        fun armForwardPt(shoulderX: Float, shoulderY: Float, armAngleDeg: Float, dist: Float): Pair<Float, Float> {
+            // In drawArm, bone points straight down (0, +dist) before rotate(armAngleDeg)
+            val rad = armAngleDeg * PI / 180.0
+            val lx = shoulderX - sin(rad).toFloat() * dist
+            val ly = shoulderY + cos(rad).toFloat() * dist
+            return localToNorm(lx, ly)
+        }
+
+        val headPt = localToNorm(ik.headDx * 22f, -130f + ik.headDy * 22f)
+        val torsoPt = localToNorm(0f, -45f)
+        val lShoulderX = -kin.shoulderHalfW + ik.leftElbowDx * 6f
+        val lShoulderY = -80f + ik.leftElbowDy * 6f
+        val lElbowPt = armForwardPt(lShoulderX, lShoulderY, kin.leftArmAngle, 32f)
+        val lHandPt = armForwardPt(lShoulderX, lShoulderY, kin.leftArmAngle, 60f)
+
+        val rShoulderX = kin.shoulderHalfW + ik.rightElbowDx * 6f
+        val rShoulderY = -80f + ik.rightElbowDy * 6f
+        val rElbowPt = armForwardPt(rShoulderX, rShoulderY, kin.rightArmAngle, 32f)
+        val rHandPt = armForwardPt(rShoulderX, rShoulderY, kin.rightArmAngle, 60f)
+
+        val lKneePt = localToNorm(-14f + ik.leftKneeDx * 26f, 44f + ik.leftKneeDy * 26f)
+        val lFootPt = localToNorm(-14f + ik.leftFootDx * 36f, 84f + ik.leftFootDy * 36f)
+        val rKneePt = localToNorm(14f + ik.rightKneeDx * 26f, 44f + ik.rightKneeDy * 26f)
+        val rFootPt = localToNorm(14f + ik.rightFootDx * 36f, 84f + ik.rightFootDy * 36f)
+
+        val rawLRot = kin.bodyTilt + kin.leftArmAngle
+        val rawRRot = kin.bodyTilt + kin.rightArmAngle
 
         return ResolvedCharacterAnchors(
             layerId = layer.id,
@@ -75,6 +264,9 @@ object VectorCharacterRenderer {
             torsoNorm = torsoPt,
             leftHandNorm = lHandPt,
             rightHandNorm = rHandPt,
+            leftHandAngleDeg = if (eval.flipped) -rawLRot else rawLRot,
+            rightHandAngleDeg = if (eval.flipped) -rawRRot else rawRRot,
+            flippedHorizontal = eval.flipped,
             ikHandles = listOf(
                 IkJointHandle(IkJointKind.HEAD, headPt.first, headPt.second),
                 IkJointHandle(IkJointKind.TORSO, torsoPt.first, torsoPt.second),

@@ -444,7 +444,7 @@ fun PngFaceRigDialog(
 
     Dialog(
         onDismissRequest = {
-            selectedSprite?.let { onSaveCalibration(it.spriteSheetPath) }
+            selectedSprite?.let { onSaveCalibration(it.id) }
             onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -488,7 +488,7 @@ fun PngFaceRigDialog(
                     }
                     IconButton(
                         onClick = {
-                            selectedSprite?.let { onSaveCalibration(it.spriteSheetPath) }
+                            selectedSprite?.let { onSaveCalibration(it.id) }
                             onDismiss()
                         }
                     ) {
@@ -719,16 +719,16 @@ fun PngFaceRigDialog(
                                     if (selectedSprite != null) {
                                         onUpdateSprite {
                                             it.copy(
-                                                mouthBox = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f),
-                                                eyesBox = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f),
-                                                eyebrowsBox = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f),
+                                                mouthBox = NormalizedFaceRect(0.50f, 0.78f, 0.16f, 0.085f),
+                                                eyesBox = NormalizedFaceRect(0.50f, 0.50f, 0.34f, 0.13f),
+                                                eyebrowsBox = NormalizedFaceRect(0.50f, 0.36f, 0.36f, 0.09f),
                                                 mouthOffsetX = 0f,
                                                 mouthOffsetY = 0f,
                                                 mouthWidthScale = 1f,
                                                 mouthHeightScale = 1f
                                             )
                                         }
-                                        onResetMouthCalibration(selectedSprite.spriteSheetPath)
+                                        onResetMouthCalibration(selectedSprite.id)
                                     } else {
                                         onUpdateCharacter {
                                             it.copy(mouthOffsetX = 0f, mouthOffsetY = 0f, mouthWidthScale = 1f, mouthHeightScale = 1f)

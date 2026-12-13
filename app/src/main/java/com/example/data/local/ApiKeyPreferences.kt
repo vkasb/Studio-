@@ -18,7 +18,7 @@ data class StudioSettings(
     val offlineTtsPitch: Float = 1.0f,
     val ttsLanguageTag: String = "hi-IN",
     val autoDuckingDefault: Boolean = true,
-    val magnetSnapDefault: Boolean = true
+    val magnetSnapDefault: Boolean = false
 )
 
 class StudioPreferences(private val context: Context) {
@@ -37,7 +37,7 @@ class StudioPreferences(private val context: Context) {
             offlineTtsPitch = prefs[Keys.OFFLINE_PITCH] ?: 1.0f,
             ttsLanguageTag = prefs[Keys.TTS_LANGUAGE_TAG] ?: "hi-IN",
             autoDuckingDefault = prefs[Keys.AUTO_DUCKING_DEFAULT] ?: true,
-            magnetSnapDefault = prefs[Keys.MAGNET_SNAP_DEFAULT] ?: true
+            magnetSnapDefault = prefs[Keys.MAGNET_SNAP_DEFAULT] ?: false
         )
     }
 

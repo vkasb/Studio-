@@ -38,8 +38,8 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
@@ -66,9 +67,11 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
@@ -119,17 +122,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AudioTrackItem
+import com.example.model.BoneAttachmentTarget
 import com.example.model.CharacterEmotion
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.EasingCurve
 import com.example.model.LayerAnimationType
+import com.example.model.ParentLinkConfig
 import com.example.model.PropLayer
 import com.example.model.PropSourceType
 import com.example.model.SceneKeyframe
+import com.example.model.SceneTransitionType
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
+import com.example.model.TextBubbleStyle
 import com.example.model.TextFontFamily
 import com.example.model.TextOverlayItem
 import com.example.model.TextTrackType
@@ -166,7 +174,7 @@ enum class BottomEditorTool(
     ADD_BACKGROUND("Background", Icons.Default.Image, EmeraldSuccess),
     ADD_SHAPE("Shape", Icons.Default.Category, Color(0xFF56B4D3)),
     ADD_PROPS("Props 216+", Icons.Default.AutoAwesome, CoralPrimary),
-    ADD_ONLINE("Online Free", Icons.Default.Cloud, CyanSecondary),
+    STAGE_FX("Stage FX", Icons.Default.Tune, CyanSecondary),
 
     // Contextual Edit Tools
     EDIT_PRIMARY("Edit", Icons.Default.Edit, CyanSecondary),
@@ -175,15 +183,19 @@ enum class BottomEditorTool(
     FACE_RIG("Face & Eyes", Icons.Default.Face, CyanSecondary),
     EXPRESSION_HAND("Hand & Lip", Icons.Default.RecordVoiceOver, CyanSecondary),
     RIG_JOINTS("Rig Joints", Icons.Default.Build, AmberTertiary),
+    PARENT_LINK("Parent Link", Icons.Default.Link, CyanSecondary),
+    EASING("Easing", Icons.Default.AutoAwesome, AmberTertiary),
     VOICE_SYNC("Voice Sync", Icons.Default.RecordVoiceOver, EmeraldSuccess),
     PLAY_PAUSE_AUDIO("Play Audio", Icons.Default.PlayArrow, EmeraldSuccess),
     VOLUME("Volume", Icons.Default.VolumeUp, CyanSecondary),
     VOICE_FX("Voice FX", Icons.Default.GraphicEq, CoralPrimary),
     TRIM("Trim", Icons.Default.ContentCut, AmberTertiary),
+    REVERSE("Reverse", Icons.Default.Replay, CyanSecondary),
     FADE("Fade", Icons.Default.GraphicEq, CyanSecondary),
     CROP("Crop", Icons.Default.Crop, AmberTertiary),
     REPLACE_IMAGE("Replace", Icons.Default.Image, CyanSecondary),
     REPLACE_BG("Change BG", Icons.Default.Image, EmeraldSuccess),
+    TRANSITION("Transition", Icons.Default.AutoAwesome, CyanSecondary),
     POSITION_MOVE("Position", Icons.Default.OpenWith, CoralPrimary),
     SCALE("Scale", Icons.Default.CenterFocusStrong, CyanSecondary),
     ROTATION("Rotate", Icons.Default.RotateRight, CyanSecondary),
@@ -195,9 +207,11 @@ enum class BottomEditorTool(
     FONT_SIZE("Size", Icons.Default.FormatSize, AmberTertiary),
     TEXT_COLOR("Text Color", Icons.Default.FormatColorFill, CoralPrimary),
     TEXT_BG("Label BG", Icons.Default.Layers, EmeraldSuccess),
+    TEXT_BUBBLE("Bubble FX", Icons.Default.ChatBubbleOutline, CyanSecondary),
     DURATION("Duration", Icons.Default.Speed, EmeraldSuccess),
     START_TIME("Start Time", Icons.Default.BookmarkAdd, CyanSecondary),
-    FLIP("Flip", Icons.Default.Flip, CyanSecondary),
+    FLIP("Flip H", Icons.Default.Flip, CyanSecondary),
+    FLIP_V("Flip V", Icons.Default.SwapVert, CyanSecondary),
     MUTE("Mute", Icons.Default.VolumeOff, AmberTertiary),
     Z_ORDER("Layer Z", Icons.Default.Layers, CyanSecondary),
     SPLIT("Split", Icons.Default.ContentCut, CyanSecondary),
@@ -248,6 +262,8 @@ fun BottomEditorToolbar(
     onDuplicateSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
     onFlipSelected: () -> Unit,
+    onFlipSelectedVertical: () -> Unit = {},
+    onOpenStageFx: () -> Unit = {},
     onBringFront: () -> Unit,
     onSendBack: () -> Unit,
     onRecordKeyframe: () -> Unit,
@@ -259,6 +275,7 @@ fun BottomEditorToolbar(
     onUpdateVideo: ((VideoLayer) -> VideoLayer) -> Unit,
     onUpdateShape: ((ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateProp: ((PropLayer) -> PropLayer) -> Unit,
+    onUpdateSceneKeyframe: (String, (SceneKeyframe) -> SceneKeyframe) -> Unit = { _, _ -> },
     onUpdateTextOverlay: (String, (TextOverlayItem) -> TextOverlayItem) -> Unit,
     onUpdateAudioTrack: (String, (AudioTrackItem) -> AudioTrackItem) -> Unit,
     onToggleAudioMute: (String) -> Unit,
@@ -375,13 +392,16 @@ fun BottomEditorToolbar(
                 BottomEditorTool.POSE,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.RIG_JOINTS,
+                BottomEditorTool.PARENT_LINK,
                 BottomEditorTool.POSITION_MOVE,
+                BottomEditorTool.EASING,
                 BottomEditorTool.SCALE,
                 BottomEditorTool.ROTATION,
                 BottomEditorTool.SPEED,
                 BottomEditorTool.ANIMATION,
                 BottomEditorTool.OPACITY,
                 BottomEditorTool.FLIP,
+                BottomEditorTool.FLIP_V,
                 BottomEditorTool.DURATION,
                 BottomEditorTool.START_TIME,
                 BottomEditorTool.Z_ORDER,
@@ -397,13 +417,16 @@ fun BottomEditorToolbar(
                 BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
                 BottomEditorTool.EXPRESSION_HAND,
+                BottomEditorTool.PARENT_LINK,
                 BottomEditorTool.POSITION_MOVE,
+                BottomEditorTool.EASING,
                 BottomEditorTool.SCALE,
                 BottomEditorTool.ROTATION,
                 BottomEditorTool.SPEED,
                 BottomEditorTool.ANIMATION,
                 BottomEditorTool.OPACITY,
                 BottomEditorTool.FLIP,
+                BottomEditorTool.FLIP_V,
                 BottomEditorTool.DURATION,
                 BottomEditorTool.START_TIME,
                 BottomEditorTool.Z_ORDER,
@@ -416,16 +439,19 @@ fun BottomEditorToolbar(
             )
             selectedVideo != null -> listOf(
                 BottomEditorTool.TRIM,
+                BottomEditorTool.REVERSE,
                 BottomEditorTool.SPEED,
                 BottomEditorTool.VOLUME,
                 BottomEditorTool.MUTE,
                 BottomEditorTool.CROP,
                 BottomEditorTool.POSITION_MOVE,
+                BottomEditorTool.EASING,
                 BottomEditorTool.SCALE,
                 BottomEditorTool.ROTATION,
                 BottomEditorTool.ANIMATION,
                 BottomEditorTool.OPACITY,
                 BottomEditorTool.FLIP,
+                BottomEditorTool.FLIP_V,
                 BottomEditorTool.DURATION,
                 BottomEditorTool.START_TIME,
                 BottomEditorTool.Z_ORDER,
@@ -438,6 +464,8 @@ fun BottomEditorToolbar(
             )
             selectedProp != null -> buildList {
                 add(BottomEditorTool.POSITION_MOVE)
+                add(BottomEditorTool.PARENT_LINK)
+                add(BottomEditorTool.EASING)
                 add(BottomEditorTool.SCALE)
                 add(BottomEditorTool.ROTATION)
                 if (selectedProp.sourceType != PropSourceType.BUILT_IN_VECTOR_EMOJI) {
@@ -447,6 +475,7 @@ fun BottomEditorToolbar(
                 add(BottomEditorTool.ANIMATION)
                 add(BottomEditorTool.OPACITY)
                 add(BottomEditorTool.FLIP)
+                add(BottomEditorTool.FLIP_V)
                 add(BottomEditorTool.DURATION)
                 add(BottomEditorTool.START_TIME)
                 add(BottomEditorTool.Z_ORDER)
@@ -460,11 +489,13 @@ fun BottomEditorToolbar(
             selectedShape != null -> listOf(
                 BottomEditorTool.COLOR_FILL,
                 BottomEditorTool.POSITION_MOVE,
+                BottomEditorTool.EASING,
                 BottomEditorTool.SCALE,
                 BottomEditorTool.ROTATION,
                 BottomEditorTool.ANIMATION,
                 BottomEditorTool.OPACITY,
                 BottomEditorTool.FLIP,
+                BottomEditorTool.FLIP_V,
                 BottomEditorTool.DURATION,
                 BottomEditorTool.START_TIME,
                 BottomEditorTool.Z_ORDER,
@@ -477,6 +508,7 @@ fun BottomEditorToolbar(
             )
             selectedScene != null -> listOf(
                 BottomEditorTool.REPLACE_BG,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.DURATION,
                 BottomEditorTool.START_TIME,
                 BottomEditorTool.SPLIT,
@@ -486,6 +518,7 @@ fun BottomEditorToolbar(
             )
             selectedText != null -> listOf(
                 BottomEditorTool.EDIT_PRIMARY,
+                BottomEditorTool.TEXT_BUBBLE,
                 BottomEditorTool.FONT,
                 BottomEditorTool.FONT_SIZE,
                 BottomEditorTool.TEXT_COLOR,
@@ -531,7 +564,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.ADD_BACKGROUND,
                 BottomEditorTool.ADD_SHAPE,
                 BottomEditorTool.ADD_PROPS,
-                BottomEditorTool.ADD_ONLINE
+                BottomEditorTool.STAGE_FX
             )
         }
     }
@@ -598,6 +631,7 @@ fun BottomEditorToolbar(
                 onUpdateVideo = onUpdateVideo,
                 onUpdateShape = onUpdateShape,
                 onUpdateProp = onUpdateProp,
+                onUpdateSceneKeyframe = onUpdateSceneKeyframe,
                 onUpdateTextOverlay = onUpdateTextOverlay,
                 onUpdateAudioTrack = onUpdateAudioTrack,
                 onApplyVoicePreset = onApplyVoicePreset,
@@ -650,7 +684,10 @@ fun BottomEditorToolbar(
                                 BottomEditorTool.ADD_AUDIO -> onOpenSheet(StudioSheetTab.AUDIO_TTS)
                                 BottomEditorTool.ADD_TEXT -> onOpenSheet(StudioSheetTab.TEXT_OVERLAYS)
                                 BottomEditorTool.ADD_BACKGROUND, BottomEditorTool.ADD_PROPS -> onOpenSheet(StudioSheetTab.SCENES_PROPS)
-                                BottomEditorTool.ADD_ONLINE -> onOpenSheet(StudioSheetTab.ONLINE_MEDIA)
+                                BottomEditorTool.STAGE_FX -> {
+                                    activeTool = null
+                                    onOpenStageFx()
+                                }
 
                                 // Direct instant edit actions (no tray needed)
                                 BottomEditorTool.PLAY_PAUSE_AUDIO -> onTogglePlay()
@@ -658,6 +695,12 @@ fun BottomEditorToolbar(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                                 BottomEditorTool.FLIP -> onFlipSelected()
+                                BottomEditorTool.FLIP_V -> onFlipSelectedVertical()
+                                BottomEditorTool.REVERSE -> {
+                                    if (selectedVideo != null) {
+                                        onUpdateVideo { it.copy(isReversed = !it.isReversed) }
+                                    }
+                                }
                                 BottomEditorTool.MUTE -> {
                                     when {
                                         selectedAudio != null -> onToggleAudioMute(selectedAudio.id)
@@ -779,6 +822,11 @@ private fun resolveDynamicToolAppearance(
             icon = if (isMuted) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
             tint = if (isMuted) EmeraldSuccess else AmberTertiary
         )
+        BottomEditorTool.REVERSE -> DynamicToolAppearance(
+            label = if (selectedVideo?.isReversed == true) "Rev ON" else "Reverse",
+            icon = Icons.Default.Replay,
+            tint = if (selectedVideo?.isReversed == true) EmeraldSuccess else CyanSecondary
+        )
         else -> DynamicToolAppearance(tool.label, tool.icon, tool.accent)
     }
 }
@@ -821,6 +869,7 @@ private fun InlineBottomParameterTray(
     onUpdateVideo: ((VideoLayer) -> VideoLayer) -> Unit,
     onUpdateShape: ((ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateProp: ((PropLayer) -> PropLayer) -> Unit,
+    onUpdateSceneKeyframe: (String, (SceneKeyframe) -> SceneKeyframe) -> Unit,
     onUpdateTextOverlay: (String, (TextOverlayItem) -> TextOverlayItem) -> Unit,
     onUpdateAudioTrack: (String, (AudioTrackItem) -> AudioTrackItem) -> Unit,
     onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
@@ -890,7 +939,7 @@ private fun InlineBottomParameterTray(
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Rani (Chroma Sheet) • Built-in", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                                Text("11 Poses • 4-frame Lip Sync • Tap to add", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                                Text("19 Poses • Lip Sync • Tap to add", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
                             }
                         }
                     }
@@ -1600,6 +1649,186 @@ private fun InlineBottomParameterTray(
                         }
                         OutlinedButton(onClick = onClearKeyframes, modifier = Modifier.weight(1f).height(40.dp)) {
                             Text("Clear Keys", color = CrimsonError)
+                        }
+                    }
+                }
+
+                BottomEditorTool.PARENT_LINK -> {
+                    val selfId = selectedSprite?.id ?: selectedChar?.id ?: selectedProp?.id
+                    val curLink = selectedSprite?.parentLink ?: selectedChar?.parentLink ?: selectedProp?.parentLink
+                    val isCharTarget = selectedSprite != null || selectedChar != null
+                    if (selfId != null && curLink != null) {
+                        val candidates = if (isCharTarget) {
+                            project.props.map { it.id to it.name }
+                        } else {
+                            project.spriteCharacters.map { it.id to it.name } + project.characters.map { it.id to it.name }
+                        }
+                        val allowedTargets = if (isCharTarget) {
+                            listOf(BoneAttachmentTarget.VEHICLE_SEAT)
+                        } else {
+                            BoneAttachmentTarget.entries.filter { it != BoneAttachmentTarget.NONE && it != BoneAttachmentTarget.VEHICLE_SEAT }
+                        }
+                        fun applyLink(link: ParentLinkConfig) {
+                            when {
+                                selectedSprite != null -> onUpdateSprite { it.copy(parentLink = link) }
+                                selectedChar != null -> onUpdateCharacter { it.copy(parentLink = link) }
+                                selectedProp != null -> onUpdateProp { it.copy(parentLink = link) }
+                            }
+                        }
+                        if (candidates.isEmpty()) {
+                            Text(
+                                if (isCharTarget) "Add a prop/vehicle first" else "Add a character first",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = curLink.parentLayerId == null,
+                                    onClick = { applyLink(ParentLinkConfig()) },
+                                    label = { Text("None") }
+                                )
+                                candidates.forEach { (cid, cname) ->
+                                    FilterChip(
+                                        selected = curLink.parentLayerId == cid,
+                                        onClick = {
+                                            val tgt = if (curLink.targetBone == BoneAttachmentTarget.NONE) allowedTargets.first() else curLink.targetBone
+                                            applyLink(curLink.copy(parentLayerId = cid, targetBone = tgt))
+                                        },
+                                        label = { Text(cname.take(14)) }
+                                    )
+                                }
+                            }
+                            if (curLink.parentLayerId != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    allowedTargets.forEach { tgt ->
+                                        FilterChip(
+                                            selected = curLink.targetBone == tgt,
+                                            onClick = { applyLink(curLink.copy(targetBone = tgt)) },
+                                            label = { Text(tgt.label) }
+                                        )
+                                    }
+                                }
+                                CompactSlider("Link X ${(curLink.offsetXNorm * 100).toInt()}%", curLink.offsetXNorm, -0.25f..0.25f) {
+                                    applyLink(curLink.copy(offsetXNorm = it))
+                                }
+                                CompactSlider("Link Y ${(curLink.offsetYNorm * 100).toInt()}%", curLink.offsetYNorm, -0.25f..0.25f) {
+                                    applyLink(curLink.copy(offsetYNorm = it))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BottomEditorTool.EASING -> {
+                    val keyframes = selectedSprite?.activityKeyframes
+                        ?: selectedChar?.activityKeyframes
+                        ?: selectedVideo?.activityKeyframes
+                        ?: selectedProp?.activityKeyframes
+                        ?: selectedShape?.activityKeyframes
+                        ?: emptyList()
+                    val activeKf = keyframes.minByOrNull { kotlin.math.abs(it.timeSec - playheadSec) }
+                    val curCurve = activeKf?.easing ?: EasingCurve.LINEAR
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EasingCurve.entries.forEach { curve ->
+                            FilterChip(
+                                selected = curCurve == curve,
+                                onClick = {
+                                    fun updateKfs(list: List<com.example.model.ActivityKeyframe>): List<com.example.model.ActivityKeyframe> {
+                                        if (list.isEmpty()) return list
+                                        val nearest = list.minByOrNull { kotlin.math.abs(it.timeSec - playheadSec) }?.timeSec ?: return list
+                                        return list.map { if (it.timeSec == nearest) it.copy(easing = curve) else it }
+                                    }
+                                    when {
+                                        selectedSprite != null -> onUpdateSprite { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedChar != null -> onUpdateCharacter { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedVideo != null -> onUpdateVideo { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedProp != null -> onUpdateProp { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                        selectedShape != null -> onUpdateShape { it.copy(smoothMotion = curve != EasingCurve.LINEAR, activityKeyframes = updateKfs(it.activityKeyframes)) }
+                                    }
+                                },
+                                label = { Text(curve.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
+                BottomEditorTool.TRANSITION -> {
+                    if (selectedScene != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SceneTransitionType.entries.forEach { tr ->
+                                FilterChip(
+                                    selected = selectedScene.transition == tr,
+                                    onClick = { onUpdateSceneKeyframe(selectedScene.id) { it.copy(transition = tr) } },
+                                    label = { Text(tr.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        CompactSlider("Duration ${String.format("%.2fs", selectedScene.transitionDurationSec)}", selectedScene.transitionDurationSec, 0.1f..2.5f) {
+                            onUpdateSceneKeyframe(selectedScene.id) { sc -> sc.copy(transitionDurationSec = it) }
+                        }
+                        CompactSlider("Parallax ${String.format("%.1fx", selectedScene.parallaxFactor)}", selectedScene.parallaxFactor, 0f..1.5f) {
+                            onUpdateSceneKeyframe(selectedScene.id) { sc -> sc.copy(parallaxFactor = it) }
+                        }
+                    }
+                }
+
+                BottomEditorTool.TEXT_BUBBLE -> {
+                    if (selectedText != null) {
+                        val chars = project.spriteCharacters.map { it.id to it.name } + project.characters.map { it.id to it.name }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextBubbleStyle.entries.forEach { st ->
+                                FilterChip(
+                                    selected = selectedText.bubbleStyle == st,
+                                    onClick = { onUpdateTextOverlay(selectedText.id) { it.copy(bubbleStyle = st) } },
+                                    label = { Text(st.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Typewriter Reveal", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            Switch(
+                                checked = selectedText.typewriterReveal,
+                                onCheckedChange = { tw -> onUpdateTextOverlay(selectedText.id) { it.copy(typewriterReveal = tw) } }
+                            )
+                        }
+                        if (chars.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedText.attachedCharacterId == null,
+                                    onClick = { onUpdateTextOverlay(selectedText.id) { it.copy(attachedCharacterId = null) } },
+                                    label = { Text("Free Position") }
+                                )
+                                chars.forEach { (cid, cname) ->
+                                    FilterChip(
+                                        selected = selectedText.attachedCharacterId == cid,
+                                        onClick = { onUpdateTextOverlay(selectedText.id) { it.copy(attachedCharacterId = cid) } },
+                                        label = { Text("Above $cname") }
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -77,9 +77,9 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                 _hindiAvailable.value = isHindiOk
                 if (!isHindiOk) {
                     tts?.setLanguage(Locale("en", "IN"))
-                    _ttsStatus.value = "Offline TTS Ready (English/System fallback)"
+                    _ttsStatus.value = "Offline TTS Ready (English)"
                 } else {
-                    _ttsStatus.value = "Offline Hindi TTS Ready (hi-IN)"
+                    _ttsStatus.value = "Offline Speech Ready (hi-IN / en-IN)"
                 }
                 ttsReady = true
                 initDeferred.complete(true)
@@ -90,10 +90,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Splits unlimited Hindi/English script into clean sentence chunks under 300 chars
-     * so Android's TextToSpeech never cuts off long narrations.
-     */
     fun chunkScript(script: String, maxChunkLen: Int = 280): List<String> {
         val cleaned = script.trim()
         if (cleaned.isEmpty()) return emptyList()
@@ -128,11 +124,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         return chunks
     }
 
-    /**
-     * Generates a single continuous offline WAV file from an unlimited script using chunked
-     * Android TextToSpeech synthesis, so it plays in timeline preview, computes lip-sync RMS,
-     * and mixes directly into exported MP4/WebM/M4A/WAV!
-     */
     suspend fun synthesizeOfflineHindiWav(
         script: String,
         speechRate: Float = 1.0f,
@@ -196,9 +187,14 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         }
     }
 
-    fun speakLivePreview(script: String, speechRate: Float, pitch: Float) {
+    fun speakLivePreview(script: String, speechRate: Float, pitch: Float, preferHindi: Boolean = true) {
         val engine = tts ?: return
         if (!ttsReady) return
+        if (preferHindi && _hindiAvailable.value) {
+            engine.language = Locale("hi", "IN")
+        } else {
+            engine.language = Locale("en", "IN")
+        }
         engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
         engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
         val chunks = chunkScript(script)
@@ -234,7 +230,7 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                     prepare()
                     if (voiceSeekMs < duration) seekTo(voiceSeekMs)
                     val spd = voiceSpeed.coerceIn(0.5f, 2.0f)
-                    if (kotlin.math.abs(spd - 1.0f) > 0.01f) {
+                    if (abs(spd - 1.0f) > 0.01f) {
                         runCatching { playbackParams = playbackParams.setSpeed(spd) }
                     }
                     setVolume(voiceVolume, voiceVolume)
@@ -250,7 +246,7 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                     prepare()
                     if (duration > 0) seekTo(bgmSeekMs % duration)
                     val spd = bgmSpeed.coerceIn(0.5f, 2.0f)
-                    if (kotlin.math.abs(spd - 1.0f) > 0.01f) {
+                    if (abs(spd - 1.0f) > 0.01f) {
                         runCatching { playbackParams = playbackParams.setSpeed(spd) }
                     }
                     setVolume(bgmVolume, bgmVolume)
@@ -274,10 +270,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         bgmPlayer = null
     }
 
-    /**
-     * Decodes any audio file (WAV/MP3/M4A/OGG) to mono 44.1kHz PCM float/short samples
-     * and computes both duration and a 30fps RMS lip-sync envelope.
-     */
     suspend fun analyzeAudioFile(filePath: String): Pair<Float, FloatArray> = withContext(Dispatchers.IO) {
         val pcm = decodeAudioToMonoPcm(filePath, targetSampleRate = 44100)
         if (pcm.isEmpty()) return@withContext (0f to FloatArray(0))
@@ -330,7 +322,7 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         recorder.startRecording()
         recordingJob = engineScope.launch {
             val pcmStream = ByteArrayOutputStream()
-            val buf = ShortArray(1470) // ~33ms @ 44.1kHz
+            val buf = ShortArray(1470)
             var totalSamples = 0L
             try {
                 while (isActive && _isRecordingMic.value) {
@@ -373,10 +365,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
         return if (file != null && file.exists() && file.length() > 44) file else null
     }
 
-    /**
-     * Applies non-destructive DSP Voice Changer presets (Kid, Female, Elderly, Demon, Robot, Cartoon)
-     * while preserving exact timeline duration for synchronized character lip-sync!
-     */
     suspend fun applyVoiceChangerToFile(
         rawPath: String,
         preset: VoiceChangerPreset
@@ -447,7 +435,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                 channels = bb.getShort(22).toInt().coerceAtLeast(1)
                 sampleRate = bb.getInt(24).coerceAtLeast(8000)
             }
-            // Locate 'data' chunk robustly
             var offset = 12
             var dataStart = 44
             while (offset + 8 < bytes.size) {
@@ -487,9 +474,34 @@ class AudioMixerAndTtsEngine(private val context: Context) {
     }
 
     companion object {
-        /**
-         * Decodes WAV/MP3/M4A/OGG via Android MediaExtractor + MediaCodec and resamples to targetSampleRate mono PCM16.
-         */
+        fun computeAutoDuckingMultiplier(
+            timeSec: Float,
+            voiceRanges: List<Pair<Float, Float>>,
+            duckLevel: Float = 0.30f,
+            rampSec: Float = 0.16f
+        ): Float {
+            if (voiceRanges.isEmpty()) return 1.0f
+            var minGain = 1.0f
+            for ((s, e) in voiceRanges) {
+                if (e <= s) continue
+                if (timeSec >= s - rampSec && timeSec <= e + rampSec) {
+                    val gain = when {
+                        timeSec < s -> {
+                            val t = ((timeSec - (s - rampSec)) / rampSec).coerceIn(0f, 1f)
+                            1f - (1f - duckLevel) * t
+                        }
+                        timeSec > e -> {
+                            val t = ((timeSec - e) / rampSec).coerceIn(0f, 1f)
+                            duckLevel + (1f - duckLevel) * t
+                        }
+                        else -> duckLevel
+                    }
+                    if (gain < minGain) minGain = gain
+                }
+            }
+            return minGain
+        }
+
         fun decodeAudioToMonoPcm(filePath: String, targetSampleRate: Int = 44100): ShortArray {
             val file = File(filePath)
             if (!file.exists()) return ShortArray(0)
@@ -572,7 +584,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                 if (srcRate == targetSampleRate) {
                     return rawMono.toShortArray()
                 }
-                // Linear resample to targetSampleRate
                 val outLen = ((rawMono.size.toLong() * targetSampleRate) / srcRate).toInt().coerceAtLeast(1)
                 val out = ShortArray(outLen)
                 val ratio = srcRate.toDouble() / targetSampleRate.toDouble()
@@ -592,9 +603,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
             }
         }
 
-        /**
-         * Pure-Kotlin duration-preserving granular pitch-shifter + character FX DSP.
-         */
         fun processVoiceDsp(
             input: ShortArray,
             sampleRate: Int,
@@ -610,8 +618,16 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                 FloatArray(len) { input[it] / 32768f }
             }
 
-            // Apply preset-specific timbre & FX
             when (preset) {
+                VoiceChangerPreset.MALE -> {
+                    // Warm chest resonance + balanced low-mid punch
+                    var lp = 0f
+                    for (i in shifted.indices) {
+                        val s = shifted[i]
+                        lp = lp * 0.25f + s * 0.75f
+                        shifted[i] = ((s * 0.65f + lp * 0.45f) * 1.12f)
+                    }
+                }
                 VoiceChangerPreset.ELDERLY -> {
                     var lp = 0f
                     for (i in shifted.indices) {
@@ -640,7 +656,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
                     }
                 }
                 VoiceChangerPreset.FEMALE, VoiceChangerPreset.CHILD, VoiceChangerPreset.CARTOON -> {
-                    // Subtle presence clarity boost
                     var prev = 0f
                     for (i in shifted.indices) {
                         val cur = shifted[i]
@@ -702,10 +717,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
             return result
         }
 
-        /**
-         * Splits text across detected spoken voice bursts in the 30fps RMS envelope
-         * so Auto-Captions align with real pauses & voice cadence.
-         */
         fun buildAutoCaptionSegments(
             text: String,
             totalDurationSec: Float,
@@ -738,7 +749,6 @@ class AudioMixerAndTtsEngine(private val context: Context) {
             }
             if (buf.isNotEmpty()) phrases.add(buf.toString())
 
-            // Detect active speech window from envelope if available
             var speechStart = 0f
             var speechEnd = totalDurationSec.coerceAtLeast(1f)
             if (envelope.isNotEmpty()) {

@@ -85,39 +85,12 @@ fun NewProjectModalContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Segmented Pill Header (PROJECT | CHROMA STUDIO)
-        Surface(
-            color = StudioSurfaceElevated,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(modifier = Modifier.padding(4.dp)) {
-                Surface(
-                    color = Color(0xFF101524),
-                    shape = RoundedCornerShape(11.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "NEW PROJECT",
-                        color = Color(0xFF00D67D),
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 10.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "VIDEO STUDIO",
-                        color = TextSecondary,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(vertical = 10.dp)
-                    )
-                }
-            }
-        }
+        Text(
+            text = "New Project",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
 
         OutlinedTextField(
             value = title,

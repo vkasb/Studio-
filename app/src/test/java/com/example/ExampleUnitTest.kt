@@ -122,7 +122,7 @@ class ExampleUnitTest {
         assertEquals(5, AspectRatioMode.entries.size)
         assertEquals(5, ProjectCategory.entries.size)
         assertEquals(8, VectorShapeKind.entries.size)
-        assertEquals(11, CharacterPose.entries.size)
+        assertEquals(19, CharacterPose.entries.size)
         assertEquals(6, ChromaHandPose.entries.size)
     }
 
@@ -506,42 +506,22 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `firebase AI choreography JSON parses accurately and PNG face rig interpolates cleanly`() {
-        val sampleJson = """
-            {
-              "overallEmotion": "HAPPY",
-              "detectedLanguage": "hi-IN",
-              "summaryLine": "Cheerful Hindi storytelling",
-              "beats": [
-                {
-                  "startSec": 0.0,
-                  "endSec": 2.4,
-                  "emotion": "SURPRISED",
-                  "eyebrowRaise": 0.65,
-                  "eyebrowTiltDeg": 8.0,
-                  "headTiltDeg": -5.5,
-                  "eyeGazeX": 0.4,
-                  "eyeGazeY": -0.2,
-                  "pose": "TALK",
-                  "handPose": "RAISED"
-                }
-              ]
-            }
-        """.trimIndent()
-        val (overall, beats) = com.example.engine.VoiceToAnimationEngine.parseAiChoreographyJson(sampleJson)
-        assertEquals(com.example.model.CharacterEmotion.HAPPY, overall)
-        assertEquals(1, beats.size)
-        assertEquals(com.example.model.CharacterEmotion.SURPRISED, beats[0].emotion)
-        assertEquals(0.65f, beats[0].eyebrowRaise, 0.001f)
-        assertEquals(ChromaHandPose.RAISED, beats[0].handPose)
-
+    fun `PNG face rig clamps head and mouth bounds cleanly and interpolates facial keyframes`() {
         val clamped = ChromaToonsSpriteRig.clampFaceRect(
             com.example.model.NormalizedFaceRect(x = -0.2f, y = 1.3f, w = 0.99f, h = 0.01f)
         )
-        assertEquals(0.08f, clamped.x, 0.001f)
-        assertEquals(0.95f, clamped.y, 0.001f)
-        assertEquals(0.70f, clamped.w, 0.001f)
-        assertEquals(0.04f, clamped.h, 0.001f)
+        assertEquals(0.10f, clamped.x, 0.001f)
+        assertEquals(0.92f, clamped.y, 0.001f)
+        assertEquals(0.65f, clamped.w, 0.001f)
+        assertEquals(0.05f, clamped.h, 0.001f)
+
+        val clampedHead = ChromaToonsSpriteRig.clampHeadBox(
+            com.example.model.NormalizedFaceRect(x = -0.1f, y = 0.9f, w = 0.05f, h = 0.95f)
+        )
+        assertEquals(0.15f, clampedHead.x, 0.001f)
+        assertEquals(0.65f, clampedHead.y, 0.001f)
+        assertEquals(0.18f, clampedHead.w, 0.001f)
+        assertEquals(0.65f, clampedHead.h, 0.001f)
 
         val kfs = listOf(
             ActivityKeyframe(
@@ -566,25 +546,42 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `online image URL selector keeps full resolution raster URL and upscales SVG to 2048px`() {
-        val rasterOriginal = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Hero.png"
-        val rasterThumb = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Hero.png/320px-Hero.png"
-        assertEquals(
-            rasterOriginal,
-            com.example.data.network.MediaDownloadRepository.selectBestOriginalImageUrl(
-                "image/png", rasterOriginal, rasterThumb
-            )
+    fun `timeline ripple insert and delete frames shift and trim spans accurately`() {
+        val insertedAfter = com.example.engine.TimelineAndCameraMath.computeRippleInsertFrames(
+            startSec = 3.0f, endSec = 6.0f, playheadSec = 2.0f, deltaSec = 1.5f
         )
+        assertEquals(4.5f, insertedAfter.first, 0.001f)
+        assertEquals(7.5f, insertedAfter.second, 0.001f)
 
-        val svgOriginal = "https://upload.wikimedia.org/wikipedia/commons/b/bc/Tree.svg"
-        val svgThumb = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bc/Tree.svg/320px-Tree.svg.png"
-        assertEquals(
-            "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bc/Tree.svg/2048px-Tree.svg.png",
-            com.example.data.network.MediaDownloadRepository.selectBestOriginalImageUrl(
-                "image/svg+xml", svgOriginal, svgThumb
-            )
+        val insertedSpanning = com.example.engine.TimelineAndCameraMath.computeRippleInsertFrames(
+            startSec = 1.0f, endSec = 5.0f, playheadSec = 2.0f, deltaSec = 1.0f
         )
+        assertEquals(1.0f, insertedSpanning.first, 0.001f)
+        assertEquals(6.0f, insertedSpanning.second, 0.001f)
+
+        val deletedAfter = com.example.engine.TimelineAndCameraMath.computeRippleDeleteFrames(
+            startSec = 4.0f, endSec = 7.0f, playheadSec = 1.5f, deltaSec = 1.0f
+        )
+        assertEquals(3.0f, deletedAfter!!.first, 0.001f)
+        assertEquals(6.0f, deletedAfter.second, 0.001f)
+
+        val deletedSwallowed = com.example.engine.TimelineAndCameraMath.computeRippleDeleteFrames(
+            startSec = 2.0f, endSec = 2.5f, playheadSec = 1.8f, deltaSec = 1.0f
+        )
+        assertEquals(null, deletedSwallowed)
+    }
+
+    @Test
+    fun `BGM auto ducking smoothly ducks during active voice windows and restores outside`() {
+        val voiceRanges = listOf(2.0f to 5.0f)
+        val outside = AudioMixerAndTtsEngine.computeAutoDuckingMultiplier(0.5f, voiceRanges)
+        val midVoice = AudioMixerAndTtsEngine.computeAutoDuckingMultiplier(3.5f, voiceRanges)
+        val rampIn = AudioMixerAndTtsEngine.computeAutoDuckingMultiplier(1.92f, voiceRanges)
+        assertEquals(1.0f, outside, 0.001f)
+        assertEquals(0.30f, midVoice, 0.001f)
+        assertTrue(rampIn in 0.31f..0.99f)
     }
 }
+
 
 

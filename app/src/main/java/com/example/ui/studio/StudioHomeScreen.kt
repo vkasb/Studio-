@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
@@ -70,16 +69,12 @@ import com.example.ui.theme.TextSecondary
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioHomeScreen(
-    currentProject: StudioProject,
     savedProjects: List<StudioProject>,
     onCreateNewWithCategory: (ProjectCategory) -> Unit,
     onOpenProject: (StudioProject) -> Unit,
     onDuplicateProject: (StudioProject) -> Unit,
-    onDeleteProject: (String) -> Unit,
-    onOpenApiHub: () -> Unit
+    onDeleteProject: (String) -> Unit
 ) {
-    val projectsToShow = savedProjects
-
     Scaffold(
         containerColor = StudioVoid,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -110,19 +105,12 @@ fun StudioHomeScreen(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "VectorStudio",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "2D Cartoon & Video Editor",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldSuccess
-                            )
-                        }
+                        Text(
+                            text = "VectorStudio",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 },
                 actions = {
@@ -130,13 +118,7 @@ fun StudioHomeScreen(
                         onClick = { onCreateNewWithCategory(ProjectCategory.CARTOON_STORY) },
                         modifier = Modifier.testTag("home_new_project_btn")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "Create New Project", tint = Color(0xFF00D67D))
-                    }
-                    IconButton(
-                        onClick = onOpenApiHub,
-                        modifier = Modifier.testTag("home_api_hub_btn")
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = "API & Voice Hub", tint = Color.White)
+                        Icon(Icons.Default.Add, contentDescription = "New Project", tint = Color(0xFF00D67D))
                     }
                 }
             )
@@ -148,12 +130,11 @@ fun StudioHomeScreen(
                 .padding(innerPadding)
                 .background(StudioVoid),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Category Quick-Start Cards
             item {
                 Text(
-                    text = "Start by Category & Screen Size",
+                    text = "New Project",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold
@@ -185,7 +166,7 @@ fun StudioHomeScreen(
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
                             modifier = Modifier
-                                .width(138.dp)
+                                .width(134.dp)
                                 .clickable { onCreateNewWithCategory(cat) }
                                 .testTag("home_category_${cat.name}")
                         ) {
@@ -210,7 +191,7 @@ fun StudioHomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${cat.defaultAspect.shortLabel} • ${cat.defaultAspect.widthPx}×${cat.defaultAspect.heightPx}",
+                                    text = cat.defaultAspect.shortLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = accent,
                                     maxLines = 1
@@ -221,28 +202,16 @@ fun StudioHomeScreen(
                 }
             }
 
-            // Saved Projects Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Your Projects (${projectsToShow.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Auto-saved offline",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
-                    )
-                }
+                Text(
+                    text = "Projects (${savedProjects.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
-            if (projectsToShow.isEmpty()) {
+            if (savedProjects.isEmpty()) {
                 item {
                     Surface(
                         color = StudioSurfaceElevated,
@@ -255,17 +224,6 @@ fun StudioHomeScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "No saved projects yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Pick a category above or tap Create New Project to start animating.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
                             Button(
                                 onClick = { onCreateNewWithCategory(ProjectCategory.CARTOON_STORY) },
                                 colors = ButtonDefaults.buttonColors(
@@ -276,14 +234,14 @@ fun StudioHomeScreen(
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Create New Project", fontWeight = FontWeight.Bold)
+                                Text("Create Project", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
 
-            items(projectsToShow, key = { it.id }) { proj ->
+            items(savedProjects, key = { it.id }) { proj ->
                 Surface(
                     color = StudioSurfaceElevated,
                     shape = RoundedCornerShape(14.dp),
@@ -299,7 +257,7 @@ fun StudioHomeScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xFF121625)),
                             contentAlignment = Alignment.Center
@@ -308,7 +266,7 @@ fun StudioHomeScreen(
                                 Icons.Default.PlayArrow,
                                 contentDescription = "Open Project",
                                 tint = EmeraldSuccess,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -321,27 +279,21 @@ fun StudioHomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${proj.category.label} • ${proj.aspectRatio.shortLabel} • ${proj.durationSec.toInt()}s @ ${proj.fps}fps",
+                                text = "${proj.aspectRatio.shortLabel} • ${proj.durationSec.toInt()}s • ${proj.fps}fps",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CyanSecondary,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "${proj.spriteCharacters.size + proj.characters.size} Characters • ${proj.sceneKeyframes.size} BG Clips • ${proj.textOverlays.size} Captions",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
                                 maxLines = 1
                             )
                         }
                         IconButton(
                             onClick = { onDuplicateProject(proj) },
-                            modifier = Modifier.size(40.dp).testTag("duplicate_proj_${proj.id}")
+                            modifier = Modifier.size(44.dp).testTag("duplicate_proj_${proj.id}")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate Project", tint = TextSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = { onDeleteProject(proj.id) },
-                            modifier = Modifier.size(40.dp).testTag("delete_proj_${proj.id}")
+                            modifier = Modifier.size(44.dp).testTag("delete_proj_${proj.id}")
                         ) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Project", tint = CrimsonError, modifier = Modifier.size(18.dp))
                         }

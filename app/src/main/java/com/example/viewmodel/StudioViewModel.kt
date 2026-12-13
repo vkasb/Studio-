@@ -1,21 +1,19 @@
 package com.example.viewmodel
 
 import android.app.Application
-import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.ApiKeyPreferences
 import com.example.data.local.BuiltInCatalog
-import com.example.data.local.CachedAssetEntity
+import com.example.data.local.CharacterCalibrationEntity
 import com.example.data.local.ProjectRepository
-import com.example.data.local.StudioApiSettings
 import com.example.data.local.StudioDatabase
-import com.example.data.network.GeminiAndCustomTtsClient
-import com.example.data.network.MediaDownloadRepository
+import com.example.data.local.StudioPreferences
+import com.example.data.local.StudioSettings
 import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
 import com.example.engine.ExportResult
+import com.example.engine.IkJointKind
 import com.example.engine.StudioStageRenderer
 import com.example.engine.TimelineAndCameraMath
 import com.example.engine.TimelineSpanItem
@@ -27,19 +25,21 @@ import com.example.model.AspectRatioMode
 import com.example.model.AudioSourceType
 import com.example.model.AudioTrackItem
 import com.example.model.BackgroundMode
+import com.example.model.BoneIkOffsets
 import com.example.model.BuiltInPropItem
 import com.example.model.BuiltInVectorScene
+import com.example.model.CameraShakePreset
 import com.example.model.CharacterEmotion
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.CharacterTemplate
 import com.example.model.ChromaHandPose
-import com.example.model.CustomApiConnection
+import com.example.model.ChromaKeyConfig
+import com.example.model.ColorGradingConfig
 import com.example.model.ExportFormat
 import com.example.model.ExportResolutionPreset
 import com.example.model.MouthViseme
-import com.example.model.OnlineAssetCategory
-import com.example.model.OnlineMediaResult
+import com.example.model.NormalizedFaceRect
 import com.example.model.PngRigMode
 import com.example.model.ProjectCategory
 import com.example.model.PropLayer
@@ -52,7 +52,6 @@ import com.example.model.StudioProject
 import com.example.model.TextOverlayItem
 import com.example.model.TextTrackType
 import com.example.model.TimelineSnapMode
-import com.example.model.TtsEngineMode
 import com.example.model.VectorShapeKind
 import com.example.model.VideoLayer
 import com.example.model.VoiceChangerPreset
@@ -72,9 +71,7 @@ enum class StudioSheetTab {
     NONE,
     CHARACTERS,
     SCENES_PROPS,
-    ONLINE_MEDIA,
     AUDIO_TTS,
-    API_HUB,
     TEXT_OVERLAYS,
     EXPORT,
     PROJECTS,
@@ -100,20 +97,15 @@ enum class SelectedLayerTool {
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = StudioDatabase.getInstance(application)
-    private val projectRepo = ProjectRepository(db.projectDao(), db.cachedAssetDao())
-    private val mediaRepo = MediaDownloadRepository(application, projectRepo)
-    private val apiPrefs = ApiKeyPreferences(application)
-    private val geminiTtsClient = GeminiAndCustomTtsClient(application)
+    private val projectRepo = ProjectRepository(db.projectDao(), db.characterCalibrationDao())
+    private val studioPrefs = StudioPreferences(application)
     val audioEngine = AudioMixerAndTtsEngine(application)
     private val videoExporter = VideoExporter(application)
 
-    val apiSettings: StateFlow<StudioApiSettings> = apiPrefs.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, StudioApiSettings())
+    val studioSettings: StateFlow<StudioSettings> = studioPrefs.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StudioSettings())
 
     val savedProjects: StateFlow<List<StudioProject>> = projectRepo.projectsFlow
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-
-    val cachedAssets: StateFlow<List<CachedAssetEntity>> = projectRepo.cachedAssetsFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _showHomeScreen = MutableStateFlow(true)
@@ -146,6 +138,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val isRecordingMic: StateFlow<Boolean> = audioEngine.isRecordingMic
     val micRecordSec: StateFlow<Float> = audioEngine.micRecordSec
 
+    private var snapModeOverridden = false
     private val _snapMode = MutableStateFlow(TimelineSnapMode.SNAP)
     val snapMode: StateFlow<TimelineSnapMode> = _snapMode.asStateFlow()
 
@@ -167,6 +160,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedLayerId = MutableStateFlow<String?>(null)
     val selectedLayerId: StateFlow<String?> = _selectedLayerId.asStateFlow()
 
+    private val _ikModeEnabled = MutableStateFlow(false)
+    val ikModeEnabled: StateFlow<Boolean> = _ikModeEnabled.asStateFlow()
+
     private val _selectedLayerTool = MutableStateFlow(SelectedLayerTool.NONE)
     val selectedLayerTool: StateFlow<SelectedLayerTool> = _selectedLayerTool.asStateFlow()
 
@@ -181,33 +177,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _audioEnvelope = MutableStateFlow(FloatArray(0))
     private val trackEnvelopeCache = HashMap<String, FloatArray>()
-
-    // Online Search state
-    private val _onlineImages = MutableStateFlow<List<OnlineMediaResult>>(emptyList())
-    val onlineImages: StateFlow<List<OnlineMediaResult>> = _onlineImages.asStateFlow()
-
-    private val _onlineAudio = MutableStateFlow<List<OnlineMediaResult>>(emptyList())
-    val onlineAudio: StateFlow<List<OnlineMediaResult>> = _onlineAudio.asStateFlow()
-
-    private val _onlineSearchCategory = MutableStateFlow(OnlineAssetCategory.ALL)
-    val onlineSearchCategory: StateFlow<OnlineAssetCategory> = _onlineSearchCategory.asStateFlow()
-
-    private val _isSearchingOnline = MutableStateFlow(false)
-    val isSearchingOnline: StateFlow<Boolean> = _isSearchingOnline.asStateFlow()
-
-    private val _downloadingAssetId = MutableStateFlow<String?>(null)
-    val downloadingAssetId: StateFlow<String?> = _downloadingAssetId.asStateFlow()
-
-    private val _onlineDownloadProgress = MutableStateFlow(0f)
-    val onlineDownloadProgress: StateFlow<Float> = _onlineDownloadProgress.asStateFlow()
-
-    private val _onlineDownloadError = MutableStateFlow<String?>(null)
-    val onlineDownloadError: StateFlow<String?> = _onlineDownloadError.asStateFlow()
-
-    private val _previewingAudioUrl = MutableStateFlow<String?>(null)
-    val previewingAudioUrl: StateFlow<String?> = _previewingAudioUrl.asStateFlow()
-
-    private var onlinePreviewPlayer: MediaPlayer? = null
 
     private val _isSynthesizingTts = MutableStateFlow(false)
     val isSynthesizingTts: StateFlow<Boolean> = _isSynthesizingTts.asStateFlow()
@@ -226,8 +195,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var voiceAnimSeedCounter = 0
 
-    private val _apiTestStatus = MutableStateFlow<String?>(null)
-    val apiTestStatus: StateFlow<String?> = _apiTestStatus.asStateFlow()
+    init {
+        viewModelScope.launch {
+            studioPrefs.settingsFlow.collect { s ->
+                if (!snapModeOverridden) {
+                    _snapMode.value = if (s.magnetSnapDefault) TimelineSnapMode.SNAP else TimelineSnapMode.FREE
+                }
+            }
+        }
+    }
 
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
@@ -294,6 +270,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSnapMode(mode: TimelineSnapMode) {
+        snapModeOverridden = true
         _snapMode.value = mode
         _snapGuideTimeSec.value = null
         if (mode == TimelineSnapMode.AUTO_ARRANGE) {
@@ -646,6 +623,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             bgmSpeed = bgmTrack?.speed ?: 1.0f
         )
 
+        val voiceRanges = proj.audioTracks
+            .filter { !it.isBgm && it.isVisible && !it.isMuted }
+            .map { it.startTimeSec to (it.startTimeSec + it.durationSec) }
+
+        fun trackFadeGain(track: AudioTrackItem?, tSec: Float): Float {
+            if (track == null || !track.isVisible || track.isMuted) return 0f
+            val local = tSec - track.startTimeSec
+            if (local < 0f || local > track.durationSec) return 0f
+            var g = 1f
+            if (track.fadeInSec > 0.01f && local < track.fadeInSec) {
+                g *= (local / track.fadeInSec).coerceIn(0f, 1f)
+            }
+            if (track.fadeOutSec > 0.01f && local > track.durationSec - track.fadeOutSec) {
+                g *= ((track.durationSec - local) / track.fadeOutSec).coerceIn(0f, 1f)
+            }
+            return g.coerceIn(0f, 1f)
+        }
+
         playbackJob = viewModelScope.launch {
             val startTime = _playheadSec.value
             val startWallMs = System.currentTimeMillis()
@@ -660,6 +655,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     _playheadSec.value = current
                     updateLiveAmplitude(current)
+                    val vGain = (voiceTrack?.volume ?: 0f) * trackFadeGain(voiceTrack, current)
+                    val bDuck = if (bgmTrack?.autoDuckingEnabled == true) {
+                        AudioMixerAndTtsEngine.computeAutoDuckingMultiplier(current, voiceRanges)
+                    } else 1f
+                    val bGain = (bgmTrack?.volume ?: 0f) * trackFadeGain(bgmTrack, current) * bDuck
+                    audioEngine.updatePlaybackVolumes(vGain, bGain)
                 }
                 delay(33L)
             }
@@ -972,6 +973,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (it.id != excludeId) {
                 edges.add(it.startTimeSec)
                 edges.add(it.endTimeSec)
+                it.activityKeyframes.forEach { kf -> edges.add(kf.timeSec) }
             }
         }
         proj.sceneKeyframes.forEach {
@@ -984,24 +986,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (it.id != excludeId) {
                 edges.add(it.startTimeSec)
                 edges.add(it.endTimeSec)
+                it.activityKeyframes.forEach { kf -> edges.add(kf.timeSec) }
             }
         }
         proj.characters.forEach {
             if (it.id != excludeId) {
                 edges.add(it.startTimeSec)
                 edges.add(it.endTimeSec)
+                it.activityKeyframes.forEach { kf -> edges.add(kf.timeSec) }
             }
         }
         proj.shapes.forEach {
             if (it.id != excludeId) {
                 edges.add(it.startTimeSec)
                 edges.add(it.endTimeSec)
+                it.activityKeyframes.forEach { kf -> edges.add(kf.timeSec) }
             }
         }
         proj.props.forEach {
             if (it.id != excludeId) {
                 edges.add(it.startTimeSec)
                 edges.add(it.endTimeSec)
+                it.activityKeyframes.forEach { kf -> edges.add(kf.timeSec) }
             }
         }
         proj.textOverlays.forEach {
@@ -1553,20 +1559,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importChromaToonsPngSheet(uri: Uri) {
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "chroma_sheet", "png")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "chroma_sheet", "png")
                 .onSuccess { localPath ->
-                    val (_, suggestedMode) = ChromaToonsSpriteRig.inspectPngRigSuggestion(getApplication(), localPath)
-                    val label = if (suggestedMode == PngRigMode.AUTO_CHROMA_SHEET) {
+                    val profile = ChromaToonsSpriteRig.inspectPngImportProfile(getApplication(), localPath)
+                    val savedCal = projectRepo.getCalibration(localPath)
+                    val label = if (profile.mode == PngRigMode.AUTO_CHROMA_SHEET) {
                         "Custom Chroma Sheet"
                     } else {
                         "Custom PNG Character"
                     }
-                    addSpriteCharacterInternal(label, localPath, suggestedMode)
+                    addSpriteCharacterInternal(
+                        name = label,
+                        sheetPath = localPath,
+                        rigMode = profile.mode,
+                        headBoxInImage = profile.headBoxInImage,
+                        mouthBox = savedCal?.let { NormalizedFaceRect(it.mouthBoxX, it.mouthBoxY, it.mouthBoxW, it.mouthBoxH) } ?: profile.mouthBox,
+                        eyesBox = savedCal?.let { NormalizedFaceRect(it.eyesBoxX, it.eyesBoxY, it.eyesBoxW, it.eyesBoxH) } ?: profile.eyesBox,
+                        eyebrowsBox = savedCal?.let { NormalizedFaceRect(it.eyebrowsBoxX, it.eyebrowsBoxY, it.eyebrowsBoxW, it.eyebrowsBoxH) } ?: profile.eyebrowsBox,
+                        mouthOffsetX = savedCal?.mouthOffsetX ?: 0f,
+                        mouthOffsetY = savedCal?.mouthOffsetY ?: 0f,
+                        mouthWidthScale = savedCal?.mouthWidthScale ?: 1f,
+                        mouthHeightScale = savedCal?.mouthHeightScale ?: 1f
+                    )
                     showToast(
-                        if (suggestedMode == PngRigMode.AUTO_CHROMA_SHEET) {
-                            "Chroma Toons PNG sheet rigged & added!"
+                        if (profile.mode == PngRigMode.AUTO_CHROMA_SHEET) {
+                            "Chroma PNG sheet added"
                         } else {
-                            "PNG Character added with Face/Mouth Rig! Adjust Mouth/Eyes boxes in Face & Eyes."
+                            "PNG character rigged"
                         }
                     )
                 }
@@ -1578,7 +1597,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importCustomVisemePng(spriteId: String, viseme: MouthViseme, uri: Uri) {
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "viseme_${viseme.name.lowercase()}", "png")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "viseme_${viseme.name.lowercase()}", "png")
                 .onSuccess { localPath ->
                     updateProject { proj ->
                         proj.copy(spriteCharacters = proj.spriteCharacters.map { sp ->
@@ -1589,7 +1608,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         })
                     }
-                    showToast("Saved ${viseme.label} mouth PNG!")
+                    showToast("Saved ${viseme.label} mouth PNG")
                 }
                 .onFailure {
                     showToast("Failed to import mouth PNG: ${it.message}")
@@ -1607,10 +1626,71 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Reset ${viseme.label} mouth PNG")
     }
 
+    fun saveCalibrationToDb(characterId: String) {
+        val sp = _project.value.spriteCharacters.firstOrNull { it.id == characterId } ?: return
+        val cal = CharacterCalibrationEntity(
+            characterKey = sp.spriteSheetPath,
+            rigMode = sp.rigMode.name,
+            mouthBoxX = sp.mouthBox.x,
+            mouthBoxY = sp.mouthBox.y,
+            mouthBoxW = sp.mouthBox.w,
+            mouthBoxH = sp.mouthBox.h,
+            eyesBoxX = sp.eyesBox.x,
+            eyesBoxY = sp.eyesBox.y,
+            eyesBoxW = sp.eyesBox.w,
+            eyesBoxH = sp.eyesBox.h,
+            eyebrowsBoxX = sp.eyebrowsBox.x,
+            eyebrowsBoxY = sp.eyebrowsBox.y,
+            eyebrowsBoxW = sp.eyebrowsBox.w,
+            eyebrowsBoxH = sp.eyebrowsBox.h,
+            mouthOffsetX = sp.mouthOffsetX,
+            mouthOffsetY = sp.mouthOffsetY,
+            mouthWidthScale = sp.mouthWidthScale,
+            mouthHeightScale = sp.mouthHeightScale,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            projectRepo.saveCalibration(cal)
+            showToast("Face calibration saved locally")
+        }
+    }
+
+    fun resetMouthCalibration(characterId: String) {
+        val sp = _project.value.spriteCharacters.firstOrNull { it.id == characterId } ?: return
+        val profile = ChromaToonsSpriteRig.inspectPngImportProfile(getApplication(), sp.spriteSheetPath)
+        updateProject { proj ->
+            proj.copy(spriteCharacters = proj.spriteCharacters.map { item ->
+                if (item.id != characterId) item
+                else item.copy(
+                    headBoxInImage = profile.headBoxInImage,
+                    mouthBox = profile.mouthBox,
+                    eyesBox = profile.eyesBox,
+                    eyebrowsBox = profile.eyebrowsBox,
+                    mouthOffsetX = 0f,
+                    mouthOffsetY = 0f,
+                    mouthWidthScale = 1f,
+                    mouthHeightScale = 1f
+                )
+            })
+        }
+        viewModelScope.launch {
+            projectRepo.deleteCalibration(sp.spriteSheetPath)
+            showToast("Reset face calibration")
+        }
+    }
+
     private fun addSpriteCharacterInternal(
         name: String,
         sheetPath: String,
-        rigMode: PngRigMode = PngRigMode.AUTO_CHROMA_SHEET
+        rigMode: PngRigMode = PngRigMode.AUTO_CHROMA_SHEET,
+        headBoxInImage: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.24f, 0.38f, 0.28f),
+        mouthBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f),
+        eyesBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f),
+        eyebrowsBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f),
+        mouthOffsetX: Float = 0f,
+        mouthOffsetY: Float = 0f,
+        mouthWidthScale: Float = 1f,
+        mouthHeightScale: Float = 1f
     ) {
         val proj = _project.value
         val maxZ = currentMaxZ(proj) + 1
@@ -1622,6 +1702,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             spriteSheetPath = sheetPath,
             rigMode = rigMode,
             useCustomFacialOverlay = rigMode == PngRigMode.SINGLE_PNG_FACE_RIG,
+            headBoxInImage = headBoxInImage,
+            mouthBox = mouthBox,
+            eyesBox = eyesBox,
+            eyebrowsBox = eyebrowsBox,
+            mouthOffsetX = mouthOffsetX,
+            mouthOffsetY = mouthOffsetY,
+            mouthWidthScale = mouthWidthScale,
+            mouthHeightScale = mouthHeightScale,
             startTimeSec = 0f,
             endTimeSec = proj.durationSec,
             startX = (0.5f + offset).coerceIn(0.2f, 0.8f),
@@ -1890,6 +1978,252 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun flipSelectedLayerVertical() {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) {
+            showToast("Layer is locked — unlock to flip")
+            return
+        }
+        val proj = _project.value
+        when {
+            proj.spriteCharacters.any { it.id == id } -> updateSelectedSpriteCharacter { it.copy(flippedVertical = !it.flippedVertical) }
+            proj.characters.any { it.id == id } -> updateSelectedCharacter { it.copy(flippedVertical = !it.flippedVertical) }
+            proj.shapes.any { it.id == id } -> updateSelectedShape { it.copy(flippedVertical = !it.flippedVertical) }
+            proj.props.any { it.id == id } -> updateSelectedProp { it.copy(flippedVertical = !it.flippedVertical) }
+            proj.videos.any { it.id == id } -> updateSelectedVideo { it.copy(flippedVertical = !it.flippedVertical) }
+        }
+    }
+
+    fun toggleIkMode() {
+        _ikModeEnabled.value = !_ikModeEnabled.value
+    }
+
+    fun toggleOnionSkin() {
+        updateProject { it.copy(onionSkinEnabled = !it.onionSkinEnabled) }
+    }
+
+    fun dragSelectedCharacterIkJoint(kind: IkJointKind, dxNorm: Float, dyNorm: Float) {
+        val id = _selectedLayerId.value ?: return
+        if (isLayerLocked(id)) return
+        val proj = _project.value
+        val t = _playheadSec.value
+        val rec = _isRecordingActivity.value
+
+        fun applyDelta(ik: BoneIkOffsets, scale: Float, flippedH: Boolean, flippedV: Boolean): BoneIkOffsets {
+            val factor = 8.5f / scale.coerceAtLeast(0.4f)
+            val ldx = dxNorm * factor * (if (flippedH) -1f else 1f)
+            val ldy = dyNorm * factor * (if (flippedV) -1f else 1f)
+            fun cl(v: Float) = v.coerceIn(-1.5f, 1.5f)
+            return when (kind) {
+                IkJointKind.HEAD -> ik.copy(headDx = cl(ik.headDx + ldx), headDy = cl(ik.headDy + ldy))
+                IkJointKind.TORSO -> ik.copy(torsoDx = cl(ik.torsoDx + ldx), torsoDy = cl(ik.torsoDy + ldy))
+                IkJointKind.LEFT_ELBOW -> ik.copy(leftElbowDx = cl(ik.leftElbowDx + ldx), leftElbowDy = cl(ik.leftElbowDy + ldy))
+                IkJointKind.LEFT_HAND -> ik.copy(leftHandDx = cl(ik.leftHandDx + ldx), leftHandDy = cl(ik.leftHandDy + ldy))
+                IkJointKind.RIGHT_ELBOW -> ik.copy(rightElbowDx = cl(ik.rightElbowDx + ldx), rightElbowDy = cl(ik.rightElbowDy + ldy))
+                IkJointKind.RIGHT_HAND -> ik.copy(rightHandDx = cl(ik.rightHandDx + ldx), rightHandDy = cl(ik.rightHandDy + ldy))
+                IkJointKind.LEFT_KNEE -> ik.copy(leftKneeDx = cl(ik.leftKneeDx + ldx), leftKneeDy = cl(ik.leftKneeDy + ldy))
+                IkJointKind.LEFT_FOOT -> ik.copy(leftFootDx = cl(ik.leftFootDx + ldx), leftFootDy = cl(ik.leftFootDy + ldy))
+                IkJointKind.RIGHT_KNEE -> ik.copy(rightKneeDx = cl(ik.rightKneeDx + ldx), rightKneeDy = cl(ik.rightKneeDy + ldy))
+                IkJointKind.RIGHT_FOOT -> ik.copy(rightFootDx = cl(ik.rightFootDx + ldx), rightFootDy = cl(ik.rightFootDy + ldy))
+            }
+        }
+
+        proj.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
+                sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
+                sp.activityKeyframes, t, sp.rotationDeg, baseFlippedVertical = sp.flippedVertical, baseIkOffsets = sp.ikOffsets
+            )
+            val nextIk = applyDelta(eval.ikOffsets, eval.scale, eval.flipped, eval.flippedVertical)
+            if (rec || sp.activityKeyframes.isNotEmpty()) {
+                val kf = ActivityKeyframe(
+                    timeSec = t, x = eval.x, y = eval.y, scale = eval.scale,
+                    rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped,
+                    flippedVertical = eval.flippedVertical, pose = eval.pose,
+                    handPose = eval.handPose, isSpeaking = eval.isSpeaking,
+                    ikOffsets = nextIk
+                )
+                val filtered = sp.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
+                updateProject(recordUndo = false) { p ->
+                    p.copy(spriteCharacters = p.spriteCharacters.map {
+                        if (it.id == id) it.copy(ikOffsets = nextIk, activityKeyframes = (filtered + kf).sortedBy { k -> k.timeSec }) else it
+                    })
+                }
+            } else {
+                updateProject(recordUndo = false) { p ->
+                    p.copy(spriteCharacters = p.spriteCharacters.map { if (it.id == id) it.copy(ikOffsets = nextIk) else it })
+                }
+            }
+            return
+        }
+
+        proj.characters.firstOrNull { it.id == id }?.let { ch ->
+            val eval = ChromaToonsSpriteRig.evaluateActivity(
+                ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
+                ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
+                ch.activityKeyframes, t, ch.rotationDeg, baseFlippedVertical = ch.flippedVertical, baseIkOffsets = ch.ikOffsets
+            )
+            val nextIk = applyDelta(eval.ikOffsets, eval.scale, eval.flipped, eval.flippedVertical)
+            if (rec || ch.activityKeyframes.isNotEmpty()) {
+                val kf = ActivityKeyframe(
+                    timeSec = t, x = eval.x, y = eval.y, scale = eval.scale,
+                    rotationDeg = eval.rotationDeg, flippedHorizontal = eval.flipped,
+                    flippedVertical = eval.flippedVertical, pose = eval.pose,
+                    emotion = ch.emotion, isSpeaking = eval.isSpeaking,
+                    ikOffsets = nextIk
+                )
+                val filtered = ch.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
+                updateProject(recordUndo = false) { p ->
+                    p.copy(characters = p.characters.map {
+                        if (it.id == id) it.copy(ikOffsets = nextIk, activityKeyframes = (filtered + kf).sortedBy { k -> k.timeSec }) else it
+                    })
+                }
+            } else {
+                updateProject(recordUndo = false) { p ->
+                    p.copy(characters = p.characters.map { if (it.id == id) it.copy(ikOffsets = nextIk) else it })
+                }
+            }
+        }
+    }
+
+    fun insertFramesAtPlayhead(deltaSec: Float = 1.0f) {
+        val t = _playheadSec.value
+        val d = deltaSec.coerceAtLeast(0.1f)
+        updateProject(recordUndo = true) { p ->
+            p.copy(
+                durationSec = p.durationSec + d,
+                spriteCharacters = p.spriteCharacters.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne, activityKeyframes = TimelineAndCameraMath.rippleKeyframesInsert(item.activityKeyframes, t, d))
+                    }
+                },
+                characters = p.characters.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne, activityKeyframes = TimelineAndCameraMath.rippleKeyframesInsert(item.activityKeyframes, t, d))
+                    }
+                },
+                shapes = p.shapes.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne, activityKeyframes = TimelineAndCameraMath.rippleKeyframesInsert(item.activityKeyframes, t, d))
+                    }
+                },
+                props = p.props.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne, activityKeyframes = TimelineAndCameraMath.rippleKeyframesInsert(item.activityKeyframes, t, d))
+                    }
+                },
+                videos = p.videos.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne, activityKeyframes = TimelineAndCameraMath.rippleKeyframesInsert(item.activityKeyframes, t, d))
+                    }
+                },
+                textOverlays = p.textOverlays.map { item ->
+                    if (item.isLocked) item else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(item.startTimeSec, item.endTimeSec, t, d)
+                        item.copy(startTimeSec = ns, endTimeSec = ne)
+                    }
+                },
+                sceneKeyframes = p.sceneKeyframes.map { sc ->
+                    if (sc.isLocked) sc else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(sc.timestampSec, sc.timestampSec + sc.durationSec, t, d)
+                        sc.copy(timestampSec = ns, durationSec = (ne - ns).coerceAtLeast(0.5f))
+                    }
+                },
+                audioTracks = p.audioTracks.map { aud ->
+                    if (aud.isLocked) aud else {
+                        val (ns, ne) = TimelineAndCameraMath.computeRippleInsertFrames(aud.startTimeSec, aud.startTimeSec + aud.durationSec, t, d)
+                        aud.copy(startTimeSec = ns, durationSec = (ne - ns).coerceAtLeast(0.2f))
+                    }
+                }
+            )
+        }
+        showToast("+${String.format("%.1fs", d)} inserted")
+    }
+
+    fun deleteFramesAtPlayhead(deltaSec: Float = 1.0f) {
+        val t = _playheadSec.value
+        val d = deltaSec.coerceAtLeast(0.1f)
+        updateProject(recordUndo = true) { p ->
+            val nextDur = (p.durationSec - d).coerceAtLeast(2f)
+            p.copy(
+                durationSec = nextDur,
+                spriteCharacters = p.spriteCharacters.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second, activityKeyframes = TimelineAndCameraMath.rippleKeyframesDelete(item.activityKeyframes, t, d))
+                    }
+                },
+                characters = p.characters.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second, activityKeyframes = TimelineAndCameraMath.rippleKeyframesDelete(item.activityKeyframes, t, d))
+                    }
+                },
+                shapes = p.shapes.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second, activityKeyframes = TimelineAndCameraMath.rippleKeyframesDelete(item.activityKeyframes, t, d))
+                    }
+                },
+                props = p.props.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second, activityKeyframes = TimelineAndCameraMath.rippleKeyframesDelete(item.activityKeyframes, t, d))
+                    }
+                },
+                videos = p.videos.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second, activityKeyframes = TimelineAndCameraMath.rippleKeyframesDelete(item.activityKeyframes, t, d))
+                    }
+                },
+                textOverlays = p.textOverlays.mapNotNull { item ->
+                    if (item.isLocked) item else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(item.startTimeSec, item.endTimeSec, t, d) ?: return@mapNotNull null
+                        item.copy(startTimeSec = span.first, endTimeSec = span.second)
+                    }
+                },
+                sceneKeyframes = p.sceneKeyframes.mapNotNull { sc ->
+                    if (sc.isLocked) sc else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(sc.timestampSec, sc.timestampSec + sc.durationSec, t, d) ?: return@mapNotNull null
+                        sc.copy(timestampSec = span.first, durationSec = (span.second - span.first).coerceAtLeast(0.5f))
+                    }
+                },
+                audioTracks = p.audioTracks.mapNotNull { aud ->
+                    if (aud.isLocked) aud else {
+                        val span = TimelineAndCameraMath.computeRippleDeleteFrames(aud.startTimeSec, aud.startTimeSec + aud.durationSec, t, d) ?: return@mapNotNull null
+                        aud.copy(startTimeSec = span.first, durationSec = (span.second - span.first).coerceAtLeast(0.2f))
+                    }
+                }
+            )
+        }
+        _playheadSec.value = _playheadSec.value.coerceIn(0f, _project.value.durationSec)
+        showToast("-${String.format("%.1fs", d)} deleted")
+    }
+
+    fun updateSceneKeyframe(sceneId: String, transform: (SceneKeyframe) -> SceneKeyframe) {
+        updateProject { p ->
+            p.copy(sceneKeyframes = p.sceneKeyframes.map { if (it.id == sceneId) transform(it) else it })
+        }
+    }
+
+    fun updateChromaKeyConfig(config: ChromaKeyConfig) {
+        updateProject { it.copy(chromaKeyConfig = config, chromaKeyEnabled = config.enabled) }
+    }
+
+    fun updateColorGrading(config: ColorGradingConfig) {
+        updateProject { it.copy(colorGrading = config) }
+    }
+
+    fun updateCameraShake(preset: CameraShakePreset) {
+        updateProject { it.copy(cameraShakePreset = preset) }
+    }
+
     // ==================== UNIFIED HIT-TEST, DRAG, TRIM, DUPLICATE ====================
 
     fun hitTestAtPoint(normX: Float, normY: Float): String? {
@@ -1974,7 +2308,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     upsertSpriteKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped, eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -1992,7 +2326,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     upsertCharacterKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped, eval.pose, ch.emotion, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, emotion = ch.emotion, isSpeaking = eval.isSpeaking)
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2008,7 +2342,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
                         vid.activityKeyframes, t, vid.rotationDeg
                     )
-                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(videos = p.videos.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2023,7 +2357,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
                         pr.activityKeyframes, t, pr.rotationDeg
                     )
-                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(props = p.props.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2038,7 +2372,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
                         sh.activityKeyframes, t, sh.rotationDeg
                     )
-                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, eval.flipped))
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, clamped, eval.rotationDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(scale = clamped) else it })
@@ -2073,7 +2407,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     upsertSpriteKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped, eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, handPose = eval.handPose, isSpeaking = eval.isSpeaking)
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2091,7 +2425,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     upsertCharacterKeyframe(
                         id,
-                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped, eval.pose, ch.emotion, isSpeaking = eval.isSpeaking)
+                        ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical, pose = eval.pose, emotion = ch.emotion, isSpeaking = eval.isSpeaking)
                     )
                 } else {
                     updateProject(recordUndo = false) { p ->
@@ -2107,7 +2441,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
                         vid.activityKeyframes, t, vid.rotationDeg
                     )
-                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                    upsertVideoKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(videos = p.videos.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2122,7 +2456,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
                         pr.activityKeyframes, t, pr.rotationDeg
                     )
-                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                    upsertPropKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(props = p.props.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2137,7 +2471,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
                         sh.activityKeyframes, t, sh.rotationDeg
                     )
-                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, eval.flipped))
+                    upsertShapeKeyframe(id, ActivityKeyframe(t, eval.x, eval.y, eval.scale, signedDeg, flippedHorizontal = eval.flipped, flippedVertical = eval.flippedVertical))
                 } else {
                     updateProject(recordUndo = false) { p ->
                         p.copy(shapes = p.shapes.map { if (it.id == id) it.copy(rotationDeg = signedDeg) else it })
@@ -2655,7 +2989,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importGalleryImage(uri: Uri, asBackground: Boolean) {
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "gallery", "png")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "gallery", "png")
                 .onSuccess { localPath ->
                     if (asBackground) {
                         val t = _playheadSec.value
@@ -2717,7 +3051,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "prop_img", "png")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "prop_img", "png")
                 .onSuccess { localPath ->
                     updateProject { p ->
                         p.copy(props = p.props.map { pr ->
@@ -2740,7 +3074,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "scene_bg", "png")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "scene_bg", "png")
                 .onSuccess { localPath ->
                     updateProject { p ->
                         p.copy(sceneKeyframes = p.sceneKeyframes.map { sc ->
@@ -2761,7 +3095,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importVideoFile(uri: Uri) {
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, "video_clip", "mp4")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, "video_clip", "mp4")
                 .onSuccess { localPath ->
                     val dur = VideoFrameExtractor.probeDurationSec(localPath)
                     val proj = _project.value
@@ -3217,11 +3551,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val baseFlipped = sp?.flippedHorizontal ?: ch?.flippedHorizontal ?: false
 
         _isGeneratingVoiceAnim.value = true
-        _voiceAnimStatus.value = if (useAiEnhancement) {
-            "Analyzing voice & generating AI facial/body choreography..."
-        } else {
-            "Analyzing voice frequencies for lip-sync, blinks & gestures..."
-        }
+        _voiceAnimStatus.value = "Analyzing voice frequencies for lip-sync, blinks & gestures..."
 
         val result = VoiceToAnimationEngine.generateAnimationForAudio(
             audioFilePath = track.filePath,
@@ -3232,8 +3562,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             baseRotationDeg = baseRot,
             baseFlipped = baseFlipped,
             languageTag = languageTag,
-            useAiEnhancement = useAiEnhancement,
-            transcriptHint = proj.scriptText,
+            expressiveMotion = useAiEnhancement,
             variationSeed = voiceAnimSeedCounter
         )
 
@@ -3276,197 +3605,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _playheadSec.value = track.startTimeSec
         _isGeneratingVoiceAnim.value = false
-        _voiceAnimStatus.value = result.aiStatusMessage
-        showToast(result.aiStatusMessage)
+        _voiceAnimStatus.value = result.statusMessage
+        showToast(result.statusMessage)
     }
 
-    // ==================== ONLINE COPYRIGHT-FREE SEARCH ====================
-
-    fun searchOnlineImages(
-        query: String,
-        illustrationsOnly: Boolean,
-        category: OnlineAssetCategory = _onlineSearchCategory.value
-    ) {
-        _onlineSearchCategory.value = category
-        _onlineDownloadError.value = null
-        viewModelScope.launch {
-            _isSearchingOnline.value = true
-            mediaRepo.searchImages(query, illustrationsOnly, category)
-                .onSuccess { _onlineImages.value = it }
-                .onFailure { showToast(it.message ?: "Online image search failed") }
-            _isSearchingOnline.value = false
-        }
-    }
-
-    fun searchOnlineAudio(query: String) {
-        viewModelScope.launch {
-            _isSearchingOnline.value = true
-            mediaRepo.searchAudio(query)
-                .onSuccess { _onlineAudio.value = it }
-                .onFailure { showToast(it.message ?: "Online audio search failed") }
-            _isSearchingOnline.value = false
-        }
-    }
-
-    fun toggleOnlineAudioPreview(url: String) {
-        if (_previewingAudioUrl.value == url) {
-            stopOnlineAudioPreview()
-            return
-        }
-        stopOnlineAudioPreview()
-        _previewingAudioUrl.value = url
-        viewModelScope.launch {
-            runCatching {
-                onlinePreviewPlayer = MediaPlayer().apply {
-                    setDataSource(url)
-                    setOnPreparedListener { it.start() }
-                    setOnCompletionListener { _previewingAudioUrl.value = null }
-                    setOnErrorListener { _, _, _ ->
-                        _previewingAudioUrl.value = null
-                        true
-                    }
-                    prepareAsync()
-                }
-            }.onFailure {
-                _previewingAudioUrl.value = null
-                showToast("Unable to stream preview")
-            }
-        }
-    }
-
-    fun stopOnlineAudioPreview() {
-        runCatching { onlinePreviewPlayer?.stop() }
-        runCatching { onlinePreviewPlayer?.release() }
-        onlinePreviewPlayer = null
-        _previewingAudioUrl.value = null
-    }
-
-    fun clearOnlineDownloadError() {
-        _onlineDownloadError.value = null
-    }
-
-    fun downloadAndImportOnlineAsset(
-        item: OnlineMediaResult,
-        asBackground: Boolean = false,
-        importAsCharacterPng: Boolean = false
-    ) {
-        viewModelScope.launch {
-            _downloadingAssetId.value = item.id
-            _onlineDownloadProgress.value = 0.05f
-            _onlineDownloadError.value = null
-            mediaRepo.downloadAndCache(item) { progress ->
-                _onlineDownloadProgress.value = progress
-            }
-                .onSuccess { path ->
-                    if (item.isAudio) {
-                        val (dur, env) = audioEngine.analyzeAudioFile(path)
-                        trackEnvelopeCache[path] = env
-                        val track = AudioTrackItem(
-                            id = "aud_${UUID.randomUUID().toString().take(8)}",
-                            title = item.title,
-                            sourceType = AudioSourceType.ONLINE_BGM,
-                            filePath = path,
-                            rawFilePath = path,
-                            startTimeSec = 0f,
-                            durationSec = if (dur > 0f) dur else item.durationSec,
-                            volume = 0.35f,
-                            isBgm = true,
-                            waveformPeaks = AudioMixerAndTtsEngine.computeWaveformPeaks(env)
-                        )
-                        replaceAudioTrackByRole(track)
-                        showToast("BGM '${item.title}' cached & added to timeline!")
-                    } else if (importAsCharacterPng) {
-                        val (_, detectedMode) = ChromaToonsSpriteRig.inspectPngRigSuggestion(getApplication(), path)
-                        addSpriteCharacterInternal(item.title.take(24), path, detectedMode)
-                        showToast("'${item.title.take(20)}' imported as animated character!")
-                    } else if (asBackground) {
-                        val t = _playheadSec.value
-                        updateProject { proj ->
-                            val newClip = SceneKeyframe(
-                                id = "scene_${UUID.randomUUID().toString().take(8)}",
-                                timestampSec = t,
-                                durationSec = 8f,
-                                backgroundMode = BackgroundMode.IMAGE_FILE,
-                                imagePath = path,
-                                label = item.title.take(18)
-                            )
-                            val updated = (proj.sceneKeyframes + newClip).sortedBy { it.timestampSec }
-                            val maxEnd = updated.maxOfOrNull { it.timestampSec + it.durationSec } ?: proj.durationSec
-                            proj.copy(sceneKeyframes = updated, durationSec = maxOf(proj.durationSec, maxEnd))
-                        }
-                        closeSheet()
-                        showToast("Full-quality online scene cached & applied!")
-                    } else {
-                        addImagePropFromFile(path, item.title, PropSourceType.ONLINE_CACHED_IMAGE)
-                        closeSheet()
-                        showToast("Full-quality asset added to stage!")
-                    }
-                }
-                .onFailure {
-                    _onlineDownloadError.value = it.message ?: "Download failed"
-                    showToast("Download failed: ${it.message}")
-                }
-            _downloadingAssetId.value = null
-            _onlineDownloadProgress.value = 0f
-        }
-    }
-
-    fun applyCachedAsset(asset: CachedAssetEntity, asBackground: Boolean = false) {
-        if (asset.isAudio) {
-            val track = AudioTrackItem(
-                id = "aud_${UUID.randomUUID().toString().take(8)}",
-                title = asset.title,
-                sourceType = AudioSourceType.ONLINE_BGM,
-                filePath = asset.localFilePath,
-                rawFilePath = asset.localFilePath,
-                startTimeSec = 0f,
-                durationSec = asset.durationSec,
-                volume = 0.35f,
-                isBgm = true
-            )
-            replaceAudioTrackByRole(track)
-            showToast("Offline cached BGM '${asset.title}' added!")
-        } else if (asBackground) {
-            val t = _playheadSec.value
-            updateProject { proj ->
-                val newClip = SceneKeyframe(
-                    id = "scene_${UUID.randomUUID().toString().take(8)}",
-                    timestampSec = t,
-                    durationSec = 8f,
-                    backgroundMode = BackgroundMode.IMAGE_FILE,
-                    imagePath = asset.localFilePath,
-                    label = asset.title.take(18)
-                )
-                val updated = (proj.sceneKeyframes + newClip).sortedBy { it.timestampSec }
-                proj.copy(sceneKeyframes = updated)
-            }
-            closeSheet()
-        } else {
-            addImagePropFromFile(asset.localFilePath, asset.title, PropSourceType.ONLINE_CACHED_IMAGE)
-            closeSheet()
-        }
-    }
-
-    // ==================== DUAL AUDIO, TTS & API HUB ====================
+    // ==================== OFFLINE DUAL AUDIO & TTS ====================
 
     fun updateScriptText(script: String) {
         updateProject(recordUndo = false) { it.copy(scriptText = script) }
-    }
-
-    fun generateHindiScriptWithGemini(topic: String) {
-        val key = apiSettings.value.geminiApiKey
-        viewModelScope.launch {
-            _isSynthesizingTts.value = true
-            geminiTtsClient.generateHindiScriptWithGemini(key, topic)
-                .onSuccess { generated ->
-                    updateScriptText(generated)
-                    showToast("Hindi script generated via your Gemini API key!")
-                }
-                .onFailure {
-                    showToast(it.message ?: "Gemini script generation failed")
-                }
-            _isSynthesizingTts.value = false
-        }
     }
 
     fun speakOfflineLivePreview() {
@@ -3475,8 +3621,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Enter a Hindi or English script first")
             return
         }
-        val settings = apiSettings.value
-        audioEngine.speakLivePreview(script, settings.offlineTtsSpeechRate, settings.offlineTtsPitch)
+        val settings = studioSettings.value
+        audioEngine.speakLivePreview(
+            script = script,
+            speechRate = settings.offlineTtsSpeechRate,
+            pitch = settings.offlineTtsPitch,
+            preferHindi = settings.ttsLanguageTag.startsWith("hi", ignoreCase = true)
+        )
     }
 
     fun synthesizeScriptToTimeline() {
@@ -3485,56 +3636,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Please enter a script first")
             return
         }
-        val settings = apiSettings.value
+        val settings = studioSettings.value
+        val preferHindi = settings.ttsLanguageTag.startsWith("hi", ignoreCase = true)
         viewModelScope.launch {
             _isSynthesizingTts.value = true
-            val result = when (settings.activeTtsEngine) {
-                TtsEngineMode.DEVICE_OFFLINE -> {
-                    audioEngine.synthesizeOfflineHindiWav(
-                        script = script,
-                        speechRate = settings.offlineTtsSpeechRate,
-                        pitch = settings.offlineTtsPitch,
-                        preferHindi = true
-                    )
-                }
-                TtsEngineMode.GEMINI_API -> {
-                    geminiTtsClient.synthesizeWithGeminiKey(
-                        apiKey = settings.geminiApiKey,
-                        text = script,
-                        voiceName = settings.geminiVoiceName
-                    )
-                }
-                TtsEngineMode.GOOGLE_CLOUD_TTS -> {
-                    geminiTtsClient.synthesizeWithGoogleCloudTts(
-                        apiKey = settings.googleCloudTtsKey,
-                        text = script,
-                        voiceName = settings.googleCloudVoiceName
-                    )
-                }
-                TtsEngineMode.CUSTOM_API -> {
-                    val activeConn = settings.customConnections.firstOrNull {
-                        it.id == settings.activeCustomConnectionId
-                    } ?: settings.customConnections.firstOrNull()
-                    if (activeConn == null) {
-                        Result.failure(IllegalStateException("Add and connect a Custom API first in API Hub"))
-                    } else {
-                        geminiTtsClient.synthesizeWithCustomApi(activeConn, script)
-                    }
-                }
-            }
+            val result = audioEngine.synthesizeOfflineHindiWav(
+                script = script,
+                speechRate = settings.offlineTtsSpeechRate,
+                pitch = settings.offlineTtsPitch,
+                preferHindi = preferHindi
+            )
 
             result.onSuccess { audioFile ->
                 val (dur, env) = audioEngine.analyzeAudioFile(audioFile.absolutePath)
                 trackEnvelopeCache[audioFile.absolutePath] = env
-                val sourceType = when (settings.activeTtsEngine) {
-                    TtsEngineMode.DEVICE_OFFLINE -> AudioSourceType.TTS_OFFLINE
-                    TtsEngineMode.GEMINI_API, TtsEngineMode.GOOGLE_CLOUD_TTS -> AudioSourceType.TTS_GEMINI
-                    TtsEngineMode.CUSTOM_API -> AudioSourceType.TTS_CUSTOM_API
-                }
                 val track = AudioTrackItem(
                     id = "voice_${UUID.randomUUID().toString().take(8)}",
-                    title = "${settings.activeTtsEngine.label} (${String.format("%.1fs", dur)})",
-                    sourceType = sourceType,
+                    title = "${if (preferHindi) "Hindi" else "English"} TTS (${String.format("%.1fs", dur)})",
+                    sourceType = AudioSourceType.TTS_OFFLINE,
                     filePath = audioFile.absolutePath,
                     rawFilePath = audioFile.absolutePath,
                     voicePreset = VoiceChangerPreset.NORMAL,
@@ -3545,7 +3664,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     waveformPeaks = AudioMixerAndTtsEngine.computeWaveformPeaks(env)
                 )
                 replaceAudioTrackByRole(track)
-                showToast("Voiceover added with Chroma Toons lip-sync!")
+                showToast("Offline speech added to timeline")
             }.onFailure { err ->
                 showToast("TTS failed: ${err.message}")
             }
@@ -3555,7 +3674,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importLocalAudio(uri: Uri, asBgm: Boolean) {
         viewModelScope.launch {
-            mediaRepo.copyLocalUriToFiles(uri, if (asBgm) "bgm" else "voice", "mp3")
+            projectRepo.copyLocalUriToFiles(getApplication(), uri, if (asBgm) "bgm" else "voice", "mp3")
                 .onSuccess { path ->
                     val (dur, env) = audioEngine.analyzeAudioFile(path)
                     trackEnvelopeCache[path] = env
@@ -3570,6 +3689,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         durationSec = dur.coerceAtLeast(1f),
                         volume = if (asBgm) 0.35f else 1.0f,
                         isBgm = asBgm,
+                        autoDuckingEnabled = studioSettings.value.autoDuckingDefault,
                         waveformPeaks = AudioMixerAndTtsEngine.computeWaveformPeaks(env)
                     )
                     replaceAudioTrackByRole(track)
@@ -3712,77 +3832,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (_selectedLayerId.value == id) selectLayer(null)
     }
 
-    // ==================== API HUB MANAGEMENT ====================
-
-    fun saveGeminiKey(key: String) {
-        viewModelScope.launch {
-            apiPrefs.saveGeminiKey(key)
-            showToast("Gemini API key saved locally")
-        }
-    }
-
-    fun saveGoogleCloudTtsKey(key: String) {
-        viewModelScope.launch {
-            apiPrefs.saveGoogleCloudTtsKey(key)
-            showToast("Google Cloud TTS key saved locally")
-        }
-    }
-
-    fun setActiveTtsEngine(mode: TtsEngineMode) {
-        viewModelScope.launch { apiPrefs.setActiveTtsEngine(mode) }
-    }
-
-    fun setGeminiVoice(voice: String) {
-        viewModelScope.launch { apiPrefs.setGeminiVoice(voice) }
-    }
-
-    fun setGoogleCloudVoice(voice: String) {
-        viewModelScope.launch { apiPrefs.setGoogleCloudVoice(voice) }
-    }
+    // ==================== OFFLINE STUDIO SETTINGS ====================
 
     fun setOfflineTtsParams(rate: Float, pitch: Float) {
-        viewModelScope.launch { apiPrefs.setOfflineTtsParams(rate, pitch) }
+        viewModelScope.launch { studioPrefs.setOfflineTtsParams(rate, pitch) }
     }
 
-    fun testGeminiConnection(key: String) {
+    fun setTtsLanguageTag(languageTag: String) {
+        val cur = studioSettings.value
         viewModelScope.launch {
-            _apiTestStatus.value = "Testing Gemini API key..."
-            geminiTtsClient.testGeminiKey(key)
-                .onSuccess {
-                    apiPrefs.saveGeminiKey(key)
-                    _apiTestStatus.value = "Gemini: $it"
-                }
-                .onFailure {
-                    _apiTestStatus.value = "Gemini Error: ${it.message}"
-                }
+            studioPrefs.setOfflineTtsParams(cur.offlineTtsSpeechRate, cur.offlineTtsPitch, languageTag)
         }
     }
 
-    fun addOrUpdateCustomConnection(conn: CustomApiConnection) {
-        viewModelScope.launch {
-            _apiTestStatus.value = "Testing ${conn.name}..."
-            val statusMsg = geminiTtsClient.testCustomConnection(conn).fold(
-                onSuccess = { it },
-                onFailure = { "Error: ${it.message}" }
-            )
-            val updatedConn = conn.copy(lastTestStatus = statusMsg)
-            val currentList = apiSettings.value.customConnections.filterNot { it.id == conn.id }
-            apiPrefs.saveCustomConnections(currentList + updatedConn, activeId = updatedConn.id)
-            _apiTestStatus.value = "${conn.name}: $statusMsg"
-        }
+    fun setAutoDuckingDefault(enabled: Boolean) {
+        viewModelScope.launch { studioPrefs.setAutoDuckingDefault(enabled) }
     }
 
-    fun selectCustomConnection(id: String) {
-        viewModelScope.launch {
-            apiPrefs.setActiveCustomConnectionId(id)
-            apiPrefs.setActiveTtsEngine(TtsEngineMode.CUSTOM_API)
-        }
+    fun setMagnetSnapDefault(enabled: Boolean) {
+        snapModeOverridden = false
+        viewModelScope.launch { studioPrefs.setMagnetSnapDefault(enabled) }
     }
 
-    fun deleteCustomConnection(id: String) {
-        viewModelScope.launch {
-            val remaining = apiSettings.value.customConnections.filterNot { it.id == id }
-            apiPrefs.saveCustomConnections(remaining, activeId = remaining.firstOrNull()?.id)
+    fun updateAudioFadeAndDucking(trackId: String, fadeInSec: Float, fadeOutSec: Float, autoDucking: Boolean) {
+        updateAudioTrack(trackId) {
+            it.copy(fadeInSec = fadeInSec, fadeOutSec = fadeOutSec, autoDuckingEnabled = autoDucking)
         }
     }
 
@@ -3919,7 +3993,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        stopOnlineAudioPreview()
         audioEngine.release()
     }
 

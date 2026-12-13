@@ -14,6 +14,7 @@ import com.example.model.CharacterTemplate
 import com.example.model.FacialHairStyle
 import com.example.model.GenderSilhouette
 import com.example.model.HeadwearStyle
+import com.example.model.MouthViseme
 import com.example.model.OutfitStyle
 import kotlin.math.PI
 import kotlin.math.abs
@@ -29,6 +30,66 @@ object VectorCharacterRenderer {
         strokeJoin = Paint.Join.ROUND
     }
 
+    fun computeVectorBoneAnchors(
+        layer: CharacterLayer,
+        eval: EvaluatedTransform,
+        stageWidth: Float,
+        stageHeight: Float,
+        animTimeSec: Float
+    ): ResolvedCharacterAnchors {
+        val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
+        val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale * animState.scaleMul
+        val cx = (eval.x + animState.offsetXNorm) * stageWidth
+        val cy = (eval.y + animState.offsetYNorm) * stageHeight
+        val sx = if (eval.flipped) -baseScale else baseScale
+        val sy = if (eval.flippedVertical) -baseScale else baseScale
+        val ik = eval.ikOffsets
+
+        fun localToNorm(lx: Float, ly: Float): Pair<Float, Float> {
+            val rad = eval.rotationDeg * PI / 180.0
+            val rx = lx * cos(rad).toFloat() - ly * sin(rad).toFloat()
+            val ry = lx * sin(rad).toFloat() + ly * cos(rad).toFloat()
+            return ((cx + rx * sx) / stageWidth.coerceAtLeast(1f)) to ((cy + ry * sy) / stageHeight.coerceAtLeast(1f))
+        }
+
+        val torsoOffX = ik.torsoDx * 24f
+        val torsoOffY = ik.torsoDy * 24f
+        val headPt = localToNorm(torsoOffX + ik.headDx * 30f, -124f + torsoOffY + ik.headDy * 30f)
+        val torsoPt = localToNorm(torsoOffX, -42f + torsoOffY)
+        val lElbowPt = localToNorm(-30f + torsoOffX + ik.leftElbowDx * 32f, -48f + torsoOffY + ik.leftElbowDy * 32f)
+        val lHandPt = localToNorm(-36f + torsoOffX + ik.leftHandDx * 40f, -14f + torsoOffY + ik.leftHandDy * 40f)
+        val rElbowPt = localToNorm(30f + torsoOffX + ik.rightElbowDx * 32f, -48f + torsoOffY + ik.rightElbowDy * 32f)
+        val rHandPt = localToNorm(36f + torsoOffX + ik.rightHandDx * 40f, -14f + torsoOffY + ik.rightHandDy * 40f)
+        val lKneePt = localToNorm(-14f + ik.leftKneeDx * 32f, 38f + ik.leftKneeDy * 32f)
+        val lFootPt = localToNorm(-14f + ik.leftFootDx * 40f, 82f + ik.leftFootDy * 40f)
+        val rKneePt = localToNorm(14f + ik.rightKneeDx * 32f, 38f + ik.rightKneeDy * 32f)
+        val rFootPt = localToNorm(14f + ik.rightFootDx * 40f, 82f + ik.rightFootDy * 40f)
+
+        return ResolvedCharacterAnchors(
+            layerId = layer.id,
+            centerXNorm = eval.x + animState.offsetXNorm,
+            centerYNorm = eval.y + animState.offsetYNorm,
+            scale = eval.scale * animState.scaleMul,
+            rotationDeg = eval.rotationDeg,
+            headNorm = headPt,
+            torsoNorm = torsoPt,
+            leftHandNorm = lHandPt,
+            rightHandNorm = rHandPt,
+            ikHandles = listOf(
+                IkJointHandle(IkJointKind.HEAD, headPt.first, headPt.second),
+                IkJointHandle(IkJointKind.TORSO, torsoPt.first, torsoPt.second),
+                IkJointHandle(IkJointKind.LEFT_ELBOW, lElbowPt.first, lElbowPt.second),
+                IkJointHandle(IkJointKind.LEFT_HAND, lHandPt.first, lHandPt.second),
+                IkJointHandle(IkJointKind.RIGHT_ELBOW, rElbowPt.first, rElbowPt.second),
+                IkJointHandle(IkJointKind.RIGHT_HAND, rHandPt.first, rHandPt.second),
+                IkJointHandle(IkJointKind.LEFT_KNEE, lKneePt.first, lKneePt.second),
+                IkJointHandle(IkJointKind.LEFT_FOOT, lFootPt.first, lFootPt.second),
+                IkJointHandle(IkJointKind.RIGHT_KNEE, rKneePt.first, rKneePt.second),
+                IkJointHandle(IkJointKind.RIGHT_FOOT, rFootPt.first, rFootPt.second)
+            )
+        )
+    }
+
     fun renderCharacter(
         canvas: Canvas,
         layer: CharacterLayer,
@@ -37,12 +98,13 @@ object VectorCharacterRenderer {
         timeSec: Float,
         audioAmplitude: Float,
         isSelected: Boolean = false,
-        animTimeSec: Float = timeSec
+        animTimeSec: Float = timeSec,
+        overrideEval: EvaluatedTransform? = null
     ) {
         if (!layer.isVisible || timeSec < layer.startTimeSec || timeSec > layer.endTimeSec) return
 
         val template = BuiltInCatalog.findCharacter(layer.templateId)
-        val eval = ChromaToonsSpriteRig.evaluateActivity(
+        val eval = overrideEval ?: ChromaToonsSpriteRig.evaluateActivity(
             startTimeSec = layer.startTimeSec,
             endTimeSec = layer.endTimeSec,
             startX = layer.startX,
@@ -64,12 +126,15 @@ object VectorCharacterRenderer {
             baseEyeGazeY = layer.eyeGazeY,
             baseEyebrowRaise = layer.eyebrowRaise,
             baseEyebrowTiltDeg = layer.eyebrowTiltDeg,
-            baseHeadTiltDeg = layer.headTiltDeg
+            baseHeadTiltDeg = layer.headTiltDeg,
+            baseFlippedVertical = layer.flippedVertical,
+            baseIkOffsets = layer.ikOffsets
         )
 
         val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
         val effTime = animTimeSec * layer.speed.coerceIn(0.25f, 3.0f)
-        val posX = (eval.x + animState.offsetXNorm) * stageWidth
+        val scaredJitterX = if (eval.pose == CharacterPose.SCARED) sin(effTime * 28f) * 3.5f else 0f
+        val posX = (eval.x + animState.offsetXNorm) * stageWidth + scaredJitterX
         val posY = (eval.y + animState.offsetYNorm) * stageHeight
         val isMoving = (eval.isMoving || eval.pose == CharacterPose.WALK || eval.pose == CharacterPose.RUN) &&
             eval.pose != CharacterPose.SEATED_PADMASANA &&
@@ -77,9 +142,10 @@ object VectorCharacterRenderer {
             template.silhouette != GenderSilhouette.SPECTRAL
 
         val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale * animState.scaleMul
-        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.speakEnergy > 0.02f
+        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.pose == CharacterPose.LAUGH || eval.speakEnergy > 0.02f
         val speakEnergy = when {
             eval.speakEnergy > 0.02f -> eval.speakEnergy.coerceIn(0f, 1f)
+            eval.pose == CharacterPose.LAUGH -> (0.55f + 0.42f * abs(sin(effTime * 11f))).coerceIn(0f, 1f)
             talkActive && audioAmplitude > 0.02f -> audioAmplitude.coerceIn(0f, 1f)
             talkActive -> (0.28f + 0.62f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
             else -> 0f
@@ -93,13 +159,17 @@ object VectorCharacterRenderer {
         }
         val walkPhase = if (isMoving || eval.pose == CharacterPose.DANCE) effTime * walkSpeed else 0f
         val walkBob = when (eval.pose) {
+            CharacterPose.JUMP -> -34f - abs(sin(effTime * 4.5f)) * 18f
             CharacterPose.DANCE -> abs(sin(effTime * 7.5f)) * -9f
             CharacterPose.FALL -> 38f
             CharacterPose.SLEEP -> 62f
+            CharacterPose.LAUGH -> sin(effTime * 12f) * 3.5f
+            CharacterPose.CRY -> sin(effTime * 9f) * 2.5f
+            CharacterPose.DRIVING_PUSHING -> sin(effTime * 16f) * 1.6f
             CharacterPose.RUN -> abs(sin(walkPhase)) * -9f
             CharacterPose.WALK -> abs(sin(walkPhase)) * -4.5f
             else -> if (isMoving) abs(sin(walkPhase)) * -5f else 0f
-        }
+        } + eval.ikOffsets.torsoDy * 24f
         val spectralFloat = if (template.silhouette == GenderSilhouette.SPECTRAL) {
             sin(effTime * 3.2f) * 12f
         } else 0f
@@ -108,31 +178,39 @@ object VectorCharacterRenderer {
         val bodyTilt = eval.rotationDeg + when (eval.pose) {
             CharacterPose.RUN -> 11f
             CharacterPose.WALK -> 3f
+            CharacterPose.DRIVING_PUSHING -> 14f
             CharacterPose.FALL -> -62f
             CharacterPose.SLEEP -> -88f
             CharacterPose.PUNCH -> 12f
             CharacterPose.KICK -> -12f
+            CharacterPose.LAUGH -> -7f + sin(effTime * 10f) * 5f
+            CharacterPose.CRY -> 8f
+            CharacterPose.THINKING -> 4f
+            CharacterPose.JUMP -> 6f
             CharacterPose.DANCE -> sin(effTime * 3.8f) * 8f
             else -> 0f
         }
 
-        val activeEmotion = if (eval.pose == CharacterPose.ANGRY_POSE) CharacterEmotion.ANGRY else eval.emotion
+        val activeEmotion = when (eval.pose) {
+            CharacterPose.ANGRY_POSE -> CharacterEmotion.ANGRY
+            CharacterPose.LAUGH -> CharacterEmotion.HAPPY
+            CharacterPose.CRY -> CharacterEmotion.SAD
+            CharacterPose.SCARED -> CharacterEmotion.SURPRISED
+            else -> eval.emotion
+        }
         val alphaInt = (layer.opacity * animState.alphaMul * 255f).toInt().coerceIn(0, 255)
+        val scaleX = if (eval.flipped) -baseScale else baseScale
+        val scaleY = if (eval.flippedVertical) -baseScale else baseScale
 
         val savedLayer = if (alphaInt < 252) {
             canvas.saveLayerAlpha(0f, 0f, stageWidth, stageHeight, alphaInt)
         } else {
             canvas.save()
         }
-        canvas.translate(posX, posY + (walkBob + spectralFloat + breathBob) * baseScale)
-        if (eval.flipped) {
-            canvas.scale(-baseScale, baseScale)
-        } else {
-            canvas.scale(baseScale, baseScale)
-        }
+        canvas.translate(posX + eval.ikOffsets.torsoDx * 24f * baseScale, posY + (walkBob + spectralFloat + breathBob) * baseScale)
+        canvas.scale(scaleX, scaleY)
         canvas.rotate(bodyTilt)
 
-        // Ground shadow (except floating ghost)
         if (template.silhouette != GenderSilhouette.SPECTRAL) {
             val shadowY = if (eval.pose == CharacterPose.SEATED_PADMASANA) 22f else 98f
             fillPaint.color = Color.argb(65, 0, 0, 0)
@@ -142,6 +220,7 @@ object VectorCharacterRenderer {
         drawCharacterRig(
             canvas = canvas,
             template = template,
+            layer = layer,
             pose = eval.pose,
             emotion = activeEmotion,
             timeSec = effTime,
@@ -155,7 +234,6 @@ object VectorCharacterRenderer {
 
         canvas.restoreToCount(savedLayer)
 
-        // 8-dot Alight Motion Selection Handles in editor preview
         if (isSelected) {
             ChromaToonsSpriteRig.drawSelectionBox(canvas, posX, posY, baseScale, stageWidth, stageHeight)
         }
@@ -164,6 +242,7 @@ object VectorCharacterRenderer {
     private fun drawCharacterRig(
         canvas: Canvas,
         template: CharacterTemplate,
+        layer: CharacterLayer,
         pose: CharacterPose,
         emotion: CharacterEmotion,
         timeSec: Float,
@@ -179,6 +258,7 @@ object VectorCharacterRenderer {
         val outfit2 = template.outfitSecondaryHex.toInt()
         val accent = template.accentColorHex.toInt()
         val hair = template.hairColorHex.toInt()
+        val ik = eval.ikOffsets
 
         val shoulderHalfW = when (template.silhouette) {
             GenderSilhouette.MUSCULAR_GIANT -> 36f
@@ -194,8 +274,24 @@ object VectorCharacterRenderer {
         }
 
         val legAmplitude = if (pose == CharacterPose.RUN) 38f else 22f
-        val leftLegSwing = if (isMoving) sin(walkPhase) * legAmplitude else 0f
-        val rightLegSwing = if (isMoving) -sin(walkPhase) * legAmplitude else 0f
+        val leftLegSwing = when {
+            pose == CharacterPose.KICK -> -58f
+            pose == CharacterPose.JUMP -> 26f
+            pose == CharacterPose.SCARED -> sin(timeSec * 24f) * 7f
+            pose == CharacterPose.DRIVING_PUSHING -> -16f
+            isMoving -> sin(walkPhase) * legAmplitude
+            else -> 0f
+        } + ik.leftFootDx * 44f + ik.leftKneeDx * 22f
+
+        val rightLegSwing = when {
+            pose == CharacterPose.KICK -> 12f
+            pose == CharacterPose.JUMP -> -26f
+            pose == CharacterPose.SCARED -> -sin(timeSec * 24f) * 7f
+            pose == CharacterPose.DRIVING_PUSHING -> 16f
+            isMoving -> -sin(walkPhase) * legAmplitude
+            else -> 0f
+        } + ik.rightFootDx * 44f + ik.rightKneeDx * 22f
+
         val gestureWave = if (speakEnergy > 0.04f || pose == CharacterPose.TALK) {
             sin(timeSec * 8.5f) * (10f + speakEnergy * 26f)
         } else if (pose == CharacterPose.STANDING) {
@@ -206,22 +302,39 @@ object VectorCharacterRenderer {
         val armAmplitude = if (pose == CharacterPose.RUN) 36f else 18f
         val leftArmAngle = when {
             isMoving -> -sin(walkPhase) * armAmplitude + 10f
+            pose == CharacterPose.JUMP -> 132f
+            pose == CharacterPose.WAVE -> 18f
+            pose == CharacterPose.POINT -> 10f
+            pose == CharacterPose.LAUGH -> 30f + sin(timeSec * 10f) * 14f
+            pose == CharacterPose.CRY -> 126f
+            pose == CharacterPose.THINKING -> 12f
+            pose == CharacterPose.SCARED -> 118f
+            pose == CharacterPose.DRIVING_PUSHING -> -64f
             pose == CharacterPose.DANCE -> 28f + sin(timeSec * 7.5f) * 26f
             speakEnergy > 0.04f || pose == CharacterPose.TALK -> 10f + gestureWave * 0.50f
             pose == CharacterPose.STANDING -> 6f
             else -> 12f + gestureWave * 0.45f
-        }
+        } + ik.leftHandDx * 55f + ik.leftElbowDx * 30f
+
         val rightArmAngle = when {
             pose == CharacterPose.SEATED_PADMASANA -> -18f - gestureWave * 0.2f
             isMoving -> sin(walkPhase) * armAmplitude - 10f
+            pose == CharacterPose.JUMP -> -132f
+            pose == CharacterPose.WAVE -> -138f + sin(timeSec * 9f) * 24f
+            pose == CharacterPose.POINT -> -86f
+            pose == CharacterPose.LAUGH -> -30f - sin(timeSec * 10f) * 14f
+            pose == CharacterPose.CRY -> -126f
+            pose == CharacterPose.THINKING -> -118f
+            pose == CharacterPose.SCARED -> -118f
+            pose == CharacterPose.DRIVING_PUSHING -> -68f
             pose == CharacterPose.DANCE -> -28f - sin(timeSec * 7.5f) * 26f
             pose == CharacterPose.PUNCH -> -78f
             speakEnergy > 0.04f || pose == CharacterPose.TALK -> -14f - gestureWave
             pose == CharacterPose.STANDING -> -6f
             else -> -16f - gestureWave
-        }
+        } + ik.rightHandDx * 55f + ik.rightElbowDx * 30f
 
-        // 1. CAPE / BACK DRAPE (for Kings, Vampires, Pallu)
+        // 1. CAPE / BACK DRAPE
         if (template.outfit == OutfitStyle.ROYAL_ARMOR_CAPE) {
             fillPaint.color = outfit2
             val capePath = Path().apply {
@@ -234,7 +347,7 @@ object VectorCharacterRenderer {
             canvas.drawPath(capePath, fillPaint)
         }
 
-        // 2. LEGS / LOWER BODY (attached cleanly to Hip Pivot (0, 0))
+        // 2. LEGS / LOWER BODY
         if (template.silhouette == GenderSilhouette.SPECTRAL) {
             drawSpectralShroud(canvas, outfit1, outfit2, timeSec)
         } else if (pose == CharacterPose.SEATED_PADMASANA) {
@@ -243,33 +356,38 @@ object VectorCharacterRenderer {
             drawStandingLegs(canvas, skin, outfit1, outfit2, template.outfit, leftLegSwing, rightLegSwing)
         }
 
-        // 3. BACK ARM (Left arm in character space)
+        // 3. BACK ARM
         canvas.save()
-        canvas.translate(-shoulderHalfW, -80f)
+        canvas.translate(-shoulderHalfW + ik.leftElbowDx * 6f, -80f + ik.leftElbowDy * 6f)
         canvas.rotate(leftArmAngle)
         drawArm(canvas, skin, outfit1, outfit2, template.outfit, isRobot = template.silhouette == GenderSilhouette.ROBOTIC, isSkeleton = template.outfit == OutfitStyle.SKELETON_BONES)
         canvas.restore()
 
-        // 4. TORSO (Hip (0,0) -> Shoulder/Neck Base (0,-92))
+        // 4. TORSO
         if (template.silhouette != GenderSilhouette.SPECTRAL) {
             drawTorso(canvas, template, shoulderHalfW, waistHalfW, skin, outfit1, outfit2, accent)
         }
 
-        // 5. NECK & LOCKED HEAD PIVOT (never detaches!)
-        // Neck cylinder firmly overlaps torso (-92) and head (-118)
+        // 5. NECK & HEAD PIVOT
         if (template.silhouette != GenderSilhouette.SPECTRAL) {
             fillPaint.color = darkenColor(skin, 0.90f)
             canvas.drawRoundRect(RectF(-9f, -112f, 9f, -86f), 5f, 5f, fillPaint)
         }
 
-        val headTilt = eval.headTiltDeg + if (speakEnergy > 0.04f || isTalking) sin(timeSec * 7f) * (2.5f + speakEnergy * 4.5f) else sin(timeSec * 1.8f) * 1.5f
+        val headTilt = eval.headTiltDeg + when {
+            pose == CharacterPose.LAUGH -> -7f + sin(timeSec * 12f) * 5f
+            pose == CharacterPose.CRY -> 10f
+            pose == CharacterPose.THINKING -> 8f
+            speakEnergy > 0.04f || isTalking -> sin(timeSec * 7f) * (2.5f + speakEnergy * 4.5f)
+            else -> sin(timeSec * 1.8f) * 1.5f
+        }
         canvas.save()
-        // Locked Head-to-Neck Pivot at (0, -104)
-        canvas.translate(0f, -104f)
+        canvas.translate(ik.headDx * 22f, -104f + ik.headDy * 22f)
         canvas.rotate(headTilt)
         drawHeadAssembly(
             canvas = canvas,
             template = template,
+            layer = layer,
             pose = pose,
             emotion = emotion,
             timeSec = timeSec,
@@ -284,12 +402,11 @@ object VectorCharacterRenderer {
         )
         canvas.restore()
 
-        // 6. FRONT ARM + PROP (Right arm in character space)
+        // 6. FRONT ARM + PROP
         canvas.save()
-        canvas.translate(shoulderHalfW, -80f)
+        canvas.translate(shoulderHalfW + ik.rightElbowDx * 6f, -80f + ik.rightElbowDy * 6f)
         canvas.rotate(rightArmAngle)
         drawArm(canvas, skin, outfit1, outfit2, template.outfit, isRobot = template.silhouette == GenderSilhouette.ROBOTIC, isSkeleton = template.outfit == OutfitStyle.SKELETON_BONES)
-        // Prop attached rigidly to Hand Pivot (0, 62)
         if (template.prop != CharacterPropType.NONE) {
             canvas.save()
             canvas.translate(0f, 62f)
@@ -316,10 +433,8 @@ object VectorCharacterRenderer {
             outfitStyle == OutfitStyle.JUDGE_GOWN
 
         if (isSkirtOrSaree) {
-            // Feet peeking underneath
             drawSingleLeg(canvas, -11f, 0f, leftAngle * 0.4f, skin, outfit1, true)
             drawSingleLeg(canvas, 11f, 0f, rightAngle * 0.4f, skin, outfit1, true)
-            // Drape skirt from hip (0) down to 78
             fillPaint.color = outfit1
             val skirt = Path().apply {
                 moveTo(-20f, -4f)
@@ -329,7 +444,6 @@ object VectorCharacterRenderer {
                 close()
             }
             canvas.drawPath(skirt, fillPaint)
-            // Decorative border hem
             fillPaint.color = outfit2
             canvas.drawRect(-30f, 68f, 30f, 78f, fillPaint)
         } else {
@@ -361,7 +475,6 @@ object VectorCharacterRenderer {
         val w = if (isThinBone) 5f else 9f
         fillPaint.color = pantColor
         canvas.drawRoundRect(RectF(-w, -4f, w, 78f), w, w, fillPaint)
-        // Shoe / Foot
         fillPaint.color = if (isThinBone) pantColor else Color.parseColor("#3B2820")
         canvas.drawRoundRect(RectF(-w - 1f, 74f, w + 9f, 88f), 6f, 6f, fillPaint)
         canvas.restore()
@@ -376,11 +489,9 @@ object VectorCharacterRenderer {
     ) {
         val legColor = if (outfitStyle == OutfitStyle.SAFFRON_ROBE || outfitStyle == OutfitStyle.MONK_ROBE) outfit1 else outfit2
         fillPaint.color = legColor
-        // Crossed thighs + knees out to sides
         canvas.drawRoundRect(RectF(-46f, -6f, 46f, 18f), 12f, 12f, fillPaint)
         fillPaint.color = darkenColor(legColor, 0.85f)
         canvas.drawRoundRect(RectF(-38f, 4f, 38f, 22f), 10f, 10f, fillPaint)
-        // Bare feet tucked
         fillPaint.color = skin
         canvas.drawOval(RectF(-34f, 6f, -16f, 19f), fillPaint)
         canvas.drawOval(RectF(16f, 6f, 34f, 19f), fillPaint)
@@ -398,7 +509,6 @@ object VectorCharacterRenderer {
             close()
         }
         canvas.drawPath(path, fillPaint)
-        // Inner glow outline
         strokePaint.color = secondary
         strokePaint.strokeWidth = 2.5f
         canvas.drawPath(path, strokePaint)
@@ -423,13 +533,11 @@ object VectorCharacterRenderer {
         fillPaint.color = sleeveColor
         canvas.drawRoundRect(RectF(-armW, -4f, armW, 56f), armW, armW, fillPaint)
 
-        // Short sleeve for dhoti/kurta
         if (outfitStyle == OutfitStyle.DHOTI_GAMCHA || outfitStyle == OutfitStyle.SAFFRON_ROBE) {
             fillPaint.color = outfit1
             canvas.drawRoundRect(RectF(-armW - 1f, -4f, armW + 1f, 18f), 6f, 6f, fillPaint)
         }
 
-        // Hand
         fillPaint.color = if (isRobot) outfit2 else if (isSkeleton) sleeveColor else skin
         canvas.drawCircle(0f, 60f, if (isSkeleton) 6f else 8f, fillPaint)
     }
@@ -468,7 +576,6 @@ object VectorCharacterRenderer {
                 strokePaint.color = outfit2
                 strokePaint.strokeWidth = 3f
                 canvas.drawRoundRect(RectF(-shoulderW + 4f, -84f, shoulderW - 4f, 0f), 8f, 8f, strokePaint)
-                // Glowing reactor core
                 fillPaint.color = accent
                 canvas.drawCircle(0f, -54f, 10f, fillPaint)
                 fillPaint.color = Color.WHITE
@@ -480,10 +587,8 @@ object VectorCharacterRenderer {
             }
         }
 
-        // Outfit specific overlays
         when (template.outfit) {
             OutfitStyle.DHOTI_GAMCHA -> {
-                // Gamcha scarf draped over shoulder
                 fillPaint.color = outfit2
                 val gamcha = Path().apply {
                     moveTo(-shoulderW + 4f, -88f)
@@ -495,7 +600,6 @@ object VectorCharacterRenderer {
                 canvas.drawPath(gamcha, fillPaint)
             }
             OutfitStyle.SAREE_DRAPE, OutfitStyle.QUEEN_LEHENGA, OutfitStyle.LEHENGA_DULHAN -> {
-                // Diagonal pallu sash
                 fillPaint.color = outfit2
                 val pallu = Path().apply {
                     moveTo(-shoulderW + 2f, -88f)
@@ -505,13 +609,11 @@ object VectorCharacterRenderer {
                     close()
                 }
                 canvas.drawPath(pallu, fillPaint)
-                // Necklace gold
                 strokePaint.color = accent
                 strokePaint.strokeWidth = 3f
                 canvas.drawArc(RectF(-12f, -92f, 12f, -74f), 10f, 160f, false, strokePaint)
             }
             OutfitStyle.ROYAL_ARMOR_CAPE, OutfitStyle.RAKSHAS_ARMOR -> {
-                // Chest armor / golden haram
                 strokePaint.color = accent
                 strokePaint.strokeWidth = 4f
                 canvas.drawArc(RectF(-18f, -90f, 18f, -60f), 15f, 150f, false, strokePaint)
@@ -521,7 +623,6 @@ object VectorCharacterRenderer {
                 canvas.drawCircle(0f, -5f, 6f, fillPaint)
             }
             OutfitStyle.DOCTOR_COAT -> {
-                // Inner shirt + lapel + stethoscope around neck
                 fillPaint.color = outfit2
                 canvas.drawRect(-7f, -88f, 7f, -20f, fillPaint)
                 strokePaint.color = Color.parseColor("#2A3042")
@@ -531,7 +632,6 @@ object VectorCharacterRenderer {
                 canvas.drawCircle(0f, -52f, 5f, fillPaint)
             }
             OutfitStyle.CORPORATE_SUIT, OutfitStyle.JUDGE_GOWN -> {
-                // Tie / Collar bands
                 fillPaint.color = Color.WHITE
                 val vNeck = Path().apply {
                     moveTo(-10f, -88f)
@@ -544,7 +644,6 @@ object VectorCharacterRenderer {
                 canvas.drawRect(-3f, -82f, 3f, -45f, fillPaint)
             }
             OutfitStyle.POLICE_KHAKI, OutfitStyle.ARMY_CAMO -> {
-                // Belt & shoulder straps
                 fillPaint.color = Color.parseColor("#2B1F18")
                 canvas.drawRect(-waistW, -10f, waistW, 0f, fillPaint)
                 fillPaint.color = accent
@@ -560,7 +659,6 @@ object VectorCharacterRenderer {
                 canvas.drawRect(-shoulderW + 3f, -34f, shoulderW - 3f, -26f, fillPaint)
             }
             OutfitStyle.SAFFRON_ROBE, OutfitStyle.MONK_ROBE -> {
-                // Bare shoulder accent + rudraksha mala
                 fillPaint.color = skin
                 canvas.drawArc(RectF(-4f, -92f, shoulderW, -64f), 180f, 180f, true, fillPaint)
                 strokePaint.color = Color.parseColor("#5C3A21")
@@ -568,7 +666,6 @@ object VectorCharacterRenderer {
                 canvas.drawArc(RectF(-15f, -92f, 15f, -66f), 10f, 160f, false, strokePaint)
             }
             else -> {
-                // Subtle belt or collar trim
                 fillPaint.color = outfit2
                 canvas.drawRect(-waistW, -8f, waistW, 0f, fillPaint)
             }
@@ -578,6 +675,7 @@ object VectorCharacterRenderer {
     private fun drawHeadAssembly(
         canvas: Canvas,
         template: CharacterTemplate,
+        layer: CharacterLayer,
         pose: CharacterPose,
         emotion: CharacterEmotion,
         timeSec: Float,
@@ -590,30 +688,24 @@ object VectorCharacterRenderer {
         eval: EvaluatedTransform,
         autoBlinkEnabled: Boolean
     ) {
-        // Head center relative to neck pivot (0, -104) is at (0, -32) with radius ~28f
         val headCy = -32f
         val headRx = if (template.silhouette == GenderSilhouette.ROBOTIC) 28f else 27f
         val headRy = 30f
 
-        // Back hair for feminine or witch characters
         if (template.silhouette == GenderSilhouette.FEMININE || template.headwear == HeadwearStyle.WITCH_DISHEVELED) {
             fillPaint.color = hair
             canvas.drawRoundRect(
                 RectF(-headRx - 6f, headCy - 18f, headRx + 6f, headCy + 42f),
-                16f,
-                16f,
-                fillPaint
+                16f, 16f, fillPaint
             )
         }
 
-        // Ears
         if (template.silhouette != GenderSilhouette.SPECTRAL && template.silhouette != GenderSilhouette.ROBOTIC) {
             fillPaint.color = darkenColor(skin, 0.92f)
             canvas.drawOval(RectF(-headRx - 5f, headCy - 4f, -headRx + 3f, headCy + 10f), fillPaint)
             canvas.drawOval(RectF(headRx - 3f, headCy - 4f, headRx + 5f, headCy + 10f), fillPaint)
         }
 
-        // Head base shape
         fillPaint.color = skin
         if (template.silhouette == GenderSilhouette.ROBOTIC) {
             canvas.drawRoundRect(RectF(-headRx, headCy - headRy, headRx, headCy + headRy), 14f, 14f, fillPaint)
@@ -621,7 +713,6 @@ object VectorCharacterRenderer {
             canvas.drawOval(RectF(-headRx, headCy - headRy, headRx, headCy + headRy), fillPaint)
         }
 
-        // Top hair (unless bald/monk/robot/helmet)
         if (template.headwear != HeadwearStyle.MONK_SHAVED &&
             template.headwear != HeadwearStyle.GHOST_DRAPE &&
             template.silhouette != GenderSilhouette.ROBOTIC &&
@@ -630,14 +721,10 @@ object VectorCharacterRenderer {
             fillPaint.color = hair
             canvas.drawArc(
                 RectF(-headRx, headCy - headRy - 2f, headRx, headCy + 4f),
-                180f,
-                180f,
-                true,
-                fillPaint
+                180f, 180f, true, fillPaint
             )
         }
 
-        // Tilak or Bindi
         if (template.hasTilak) {
             fillPaint.color = Color.parseColor("#FF5722")
             canvas.drawRoundRect(RectF(-2.5f, headCy - 20f, 2.5f, headCy - 8f), 2f, 2f, fillPaint)
@@ -647,7 +734,6 @@ object VectorCharacterRenderer {
             canvas.drawCircle(0f, headCy - 12f, 3.2f, fillPaint)
         }
 
-        // Eyes & Blinking (manual eyeBlink override + natural periodic & voice cadence blink + directional gaze)
         val blinkPhase = timeSec % 3.4f
         val voiceMicroBlink = speakEnergy > 0.42f && ((timeSec * 3.1f) % 4.0f) > 3.84f
         val autoBlink = autoBlinkEnabled && (blinkPhase > 3.26f || voiceMicroBlink)
@@ -676,7 +762,6 @@ object VectorCharacterRenderer {
             canvas.drawCircle(-eyeOffsetX + gazeX * 0.6f, eyeY + gazeY * 0.6f, 2f, fillPaint)
             canvas.drawCircle(eyeOffsetX + gazeX * 0.6f, eyeY + gazeY * 0.6f, 2f, fillPaint)
         } else {
-            // Normal expressive eyes
             if (isBlinking) {
                 strokePaint.color = Color.parseColor("#1E1916")
                 strokePaint.strokeWidth = 2.4f
@@ -694,7 +779,14 @@ object VectorCharacterRenderer {
             }
         }
 
-        // Eyebrows driven by Emotion + Voice Eyebrow Raise & Tilt
+        // Tears for CRY pose
+        if (pose == CharacterPose.CRY) {
+            fillPaint.color = Color.parseColor("#64B5F6")
+            val tearOffset = (timeSec * 14f) % 10f
+            canvas.drawCircle(-eyeOffsetX, eyeY + 6f + tearOffset, 2.2f, fillPaint)
+            canvas.drawCircle(eyeOffsetX, eyeY + 6f + tearOffset, 2.2f, fillPaint)
+        }
+
         strokePaint.color = hair
         strokePaint.strokeWidth = 2.6f
         val browY = eyeY - 8f - eval.eyebrowRaise.coerceIn(-0.6f, 1.2f) * 5.5f
@@ -718,14 +810,12 @@ object VectorCharacterRenderer {
             }
         }
 
-        // Nose
         if (template.silhouette != GenderSilhouette.ROBOTIC) {
             strokePaint.color = darkenColor(skin, 0.72f)
             strokePaint.strokeWidth = 2f
             canvas.drawLine(0f, headCy - 1f, 2f, headCy + 6f, strokePaint)
         }
 
-        // Glasses if enabled
         if (template.hasGlasses) {
             strokePaint.color = Color.parseColor("#222633")
             strokePaint.strokeWidth = 2.2f
@@ -734,27 +824,34 @@ object VectorCharacterRenderer {
             canvas.drawLine(-2.5f, eyeY, 2.5f, eyeY, strokePaint)
         }
 
-        // Facial Hair (under nose / around jaw)
         drawFacialHair(canvas, template.facialHair, hair, headCy)
 
-        // Lip-sync Multi-Viseme animated Mouth
-        val mouthY = headCy + 15f
-        val mouthRect = RectF(-10f, mouthY - 6f, 10f, mouthY + 8f)
-        if (eval.viseme != com.example.model.MouthViseme.NEUTRAL || speakEnergy > 0.04f) {
-            val activeViseme = if (eval.viseme != com.example.model.MouthViseme.NEUTRAL) {
-                eval.viseme
+        // Lip-sync Mouth with user's calibration (mouthOffsetX/Y, mouthWidthScale/HeightScale)
+        val mCx = layer.mouthOffsetX.coerceIn(-0.4f, 0.4f) * (headRx * 2f)
+        val mCy = headCy + 15f + layer.mouthOffsetY.coerceIn(-0.4f, 0.4f) * (headRy * 2f)
+        val mHalfW = 10f * layer.mouthWidthScale.coerceIn(0.4f, 2.2f)
+        val mHalfH = 7f * layer.mouthHeightScale.coerceIn(0.4f, 2.2f)
+        val mouthRect = RectF(mCx - mHalfW, mCy - mHalfH, mCx + mHalfW, mCy + mHalfH)
+
+        val activeViseme = if (pose == CharacterPose.LAUGH && eval.viseme == MouthViseme.NEUTRAL) {
+            if (sin(timeSec * 12f) > 0f) MouthViseme.WIDE_OPEN else MouthViseme.E_SMILE
+        } else eval.viseme
+
+        if (activeViseme != MouthViseme.NEUTRAL || speakEnergy > 0.04f) {
+            val resolved = if (activeViseme != MouthViseme.NEUTRAL) {
+                activeViseme
             } else {
                 when {
-                    speakEnergy > 0.62f -> com.example.model.MouthViseme.WIDE_OPEN
-                    speakEnergy > 0.34f -> com.example.model.MouthViseme.O_ROUND
-                    speakEnergy > 0.12f -> com.example.model.MouthViseme.SMALL_OPEN
-                    else -> com.example.model.MouthViseme.CLOSED
+                    speakEnergy > 0.62f -> MouthViseme.WIDE_OPEN
+                    speakEnergy > 0.34f -> MouthViseme.O_ROUND
+                    speakEnergy > 0.12f -> MouthViseme.SMALL_OPEN
+                    else -> MouthViseme.CLOSED
                 }
             }
             ChromaToonsSpriteRig.drawProceduralMouthViseme(
                 canvas = canvas,
                 rect = mouthRect,
-                viseme = activeViseme,
+                viseme = resolved,
                 speakEnergy = speakEnergy,
                 emotion = emotion,
                 mouthColor = Color.parseColor("#6B1422")
@@ -764,25 +861,24 @@ object VectorCharacterRenderer {
             strokePaint.strokeWidth = 2.5f
             when (emotion) {
                 CharacterEmotion.HAPPY -> {
-                    canvas.drawArc(RectF(-9f, mouthY - 5f, 9f, mouthY + 6f), 10f, 160f, false, strokePaint)
+                    canvas.drawArc(RectF(mCx - mHalfW * 0.9f, mCy - 5f, mCx + mHalfW * 0.9f, mCy + 6f), 10f, 160f, false, strokePaint)
                 }
                 CharacterEmotion.SAD -> {
-                    canvas.drawArc(RectF(-8f, mouthY, 8f, mouthY + 9f), 195f, 150f, false, strokePaint)
+                    canvas.drawArc(RectF(mCx - mHalfW * 0.8f, mCy, mCx + mHalfW * 0.8f, mCy + 9f), 195f, 150f, false, strokePaint)
                 }
                 CharacterEmotion.ANGRY -> {
-                    canvas.drawLine(-8f, mouthY + 2f, 8f, mouthY - 1f, strokePaint)
+                    canvas.drawLine(mCx - mHalfW * 0.8f, mCy + 2f, mCx + mHalfW * 0.8f, mCy - 1f, strokePaint)
                 }
                 CharacterEmotion.SURPRISED -> {
                     fillPaint.color = Color.parseColor("#6B1422")
-                    canvas.drawCircle(0f, mouthY + 2f, 4.5f, fillPaint)
+                    canvas.drawCircle(mCx, mCy + 2f, 4.5f * layer.mouthWidthScale.coerceIn(0.6f, 1.5f), fillPaint)
                 }
                 else -> {
-                    canvas.drawArc(RectF(-7f, mouthY - 2f, 7f, mouthY + 4f), 15f, 150f, false, strokePaint)
+                    canvas.drawArc(RectF(mCx - mHalfW * 0.7f, mCy - 2f, mCx + mHalfW * 0.7f, mCy + 4f), 15f, 150f, false, strokePaint)
                 }
             }
         }
 
-        // Headwear (drawn last on top of head)
         drawHeadwear(canvas, template.headwear, headCy, headRx, headRy, outfit1, outfit2, accent, hair)
     }
 

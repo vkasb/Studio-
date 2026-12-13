@@ -26,12 +26,12 @@ object TimelineAndCameraMath {
     fun computeSnapToleranceSec(
         durationSec: Float,
         zoomedTrackWidthPx: Float,
-        thresholdPx: Float = 28f
+        thresholdPx: Float = 36f
     ): Float {
         val dur = durationSec.coerceAtLeast(1f)
         val widthPx = zoomedTrackWidthPx.coerceAtLeast(120f)
         val pxTol = (thresholdPx / widthPx) * dur
-        return pxTol.coerceIn(0.06f, (dur * 0.03f).coerceIn(0.15f, 0.9f))
+        return pxTol.coerceIn(0.06f, (dur * 0.035f).coerceIn(0.18f, 1.0f))
     }
 
     fun snapEdgeTimestamp(
@@ -136,6 +136,88 @@ object TimelineAndCameraMath {
             cursor += dur
         }
         return result
+    }
+
+    /**
+     * Ripple-shifts or extends a clip span when inserting [deltaSec] frames at [playheadSec].
+     */
+    fun computeRippleInsertFrames(
+        startSec: Float,
+        endSec: Float,
+        playheadSec: Float,
+        deltaSec: Float
+    ): Pair<Float, Float> {
+        val d = deltaSec.coerceAtLeast(0f)
+        if (d <= 0f) return startSec to endSec
+        return when {
+            startSec >= playheadSec - 0.001f -> (startSec + d) to (endSec + d)
+            endSec > playheadSec + 0.001f -> startSec to (endSec + d)
+            else -> startSec to endSec
+        }
+    }
+
+    /**
+     * Ripple-deletes the time window [playheadSec, playheadSec + deltaSec).
+     * Returns null if the clip falls completely inside the deleted window and should be removed.
+     */
+    fun computeRippleDeleteFrames(
+        startSec: Float,
+        endSec: Float,
+        playheadSec: Float,
+        deltaSec: Float,
+        minClipDurSec: Float = 0.2f
+    ): Pair<Float, Float>? {
+        val d = deltaSec.coerceAtLeast(0f)
+        if (d <= 0f) return startSec to endSec
+        val cutEnd = playheadSec + d
+        if (endSec <= playheadSec + 0.001f) {
+            return startSec to endSec
+        }
+        if (startSec >= cutEnd - 0.001f) {
+            return (startSec - d).coerceAtLeast(0f) to (endSec - d).coerceAtLeast(minClipDurSec)
+        }
+        // Clip overlaps [playheadSec, cutEnd)
+        val beforeDur = (playheadSec - startSec).coerceAtLeast(0f)
+        val afterDur = (endSec - cutEnd).coerceAtLeast(0f)
+        val remainingDur = beforeDur + afterDur
+        if (remainingDur < minClipDurSec) {
+            return null
+        }
+        val newStart = minOf(startSec, playheadSec).coerceAtLeast(0f)
+        val newEnd = (newStart + remainingDur).coerceAtLeast(newStart + minClipDurSec)
+        return newStart to newEnd
+    }
+
+    /**
+     * Shifts or ripples a list of [com.example.model.ActivityKeyframe] for insert/delete frames.
+     */
+    fun rippleKeyframesInsert(
+        keyframes: List<com.example.model.ActivityKeyframe>,
+        playheadSec: Float,
+        deltaSec: Float
+    ): List<com.example.model.ActivityKeyframe> {
+        val d = deltaSec.coerceAtLeast(0f)
+        if (d <= 0f || keyframes.isEmpty()) return keyframes
+        return keyframes.map { kf ->
+            if (kf.timeSec >= playheadSec - 0.001f) kf.copy(timeSec = kf.timeSec + d) else kf
+        }
+    }
+
+    fun rippleKeyframesDelete(
+        keyframes: List<com.example.model.ActivityKeyframe>,
+        playheadSec: Float,
+        deltaSec: Float
+    ): List<com.example.model.ActivityKeyframe> {
+        val d = deltaSec.coerceAtLeast(0f)
+        if (d <= 0f || keyframes.isEmpty()) return keyframes
+        val cutEnd = playheadSec + d
+        return keyframes.mapNotNull { kf ->
+            when {
+                kf.timeSec < playheadSec -> kf
+                kf.timeSec >= cutEnd -> kf.copy(timeSec = (kf.timeSec - d).coerceAtLeast(0f))
+                else -> null
+            }
+        }
     }
 
     /**

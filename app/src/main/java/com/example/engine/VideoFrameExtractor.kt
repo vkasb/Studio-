@@ -1,10 +1,14 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
+import com.example.model.ChromaKeyConfig
 import com.example.model.LayerAnimationType
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class LayerAnimationState(
@@ -19,6 +23,12 @@ object VideoFrameExtractor {
     private val frameCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
             return size > 32
+        }
+    }
+
+    private val chromaCache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            return size > 16
         }
     }
 
@@ -79,6 +89,50 @@ object VideoFrameExtractor {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    @Synchronized
+    fun applyChromaKeyCached(src: Bitmap, config: ChromaKeyConfig): Bitmap {
+        if (!config.enabled || src.isRecycled) return src
+        val cacheKey = "${System.identityHashCode(src)}_${config.keyGreen}_${(config.threshold * 100).roundToInt()}_${(config.smoothness * 100).roundToInt()}"
+        chromaCache[cacheKey]?.let { if (!it.isRecycled) return it }
+
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val thresh = config.threshold.coerceIn(0.05f, 0.85f)
+        val smooth = config.smoothness.coerceIn(0.02f, 0.50f)
+
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val a = (c ushr 24) and 0xFF
+            if (a == 0) continue
+            val r = ((c ushr 16) and 0xFF) / 255f
+            val g = ((c ushr 8) and 0xFF) / 255f
+            val b = (c and 0xFF) / 255f
+
+            val dominance = if (config.keyGreen) {
+                g - max(r, b)
+            } else {
+                b - max(r, g)
+            }
+            if (dominance > thresh) {
+                val factor = ((dominance - thresh) / smooth).coerceIn(0f, 1f)
+                val newAlpha = ((1f - factor) * a).toInt().coerceIn(0, 255)
+                // Also reduce green/blue spill slightly on semi-transparent edges
+                val nr = (r * 255f).toInt().coerceIn(0, 255)
+                val ng = if (config.keyGreen && factor > 0.1f) ((g - factor * dominance * 0.6f).coerceIn(0f, 1f) * 255f).toInt() else (g * 255f).toInt()
+                val nb = if (!config.keyGreen && factor > 0.1f) ((b - factor * dominance * 0.6f).coerceIn(0f, 1f) * 255f).toInt() else (b * 255f).toInt()
+                pixels[i] = Color.argb(newAlpha, nr, ng, nb)
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        chromaCache[cacheKey] = out
+        return out
     }
 
     fun evaluateAnimation(

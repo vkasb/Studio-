@@ -32,13 +32,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
@@ -94,20 +95,18 @@ import com.example.model.PngRigMode
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
 import com.example.ui.theme.AmberTertiary
-import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSurfaceElevated
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
 private enum class RigBoxTarget(val label: String, val color: Color) {
-    MOUTH("Mouth Box", Color(0xFFFF6B4A)),
-    EYES("Eyes Box", Color(0xFF00E5FF)),
-    EYEBROWS("Eyebrows Box", Color(0xFFECA118))
+    MOUTH("Mouth", Color(0xFFFF6B4A)),
+    EYES("Eyes", Color(0xFF00E5FF)),
+    EYEBROWS("Brows", Color(0xFFECA118))
 }
 
 @Composable
@@ -135,7 +134,7 @@ fun VoiceToCharacterDialog(
     val linkedTrackId = selectedSprite?.linkedVoiceTrackId ?: selectedChar?.linkedVoiceTrackId
 
     var languageTag by remember(characterId) { mutableStateOf(initialLang) }
-    var useAiEnhancement by remember { mutableStateOf(true) }
+    var expressiveMotion by remember { mutableStateOf(true) }
     var permissionDeniedNote by remember { mutableStateOf(false) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -184,13 +183,13 @@ fun VoiceToCharacterDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Voice to Character AI",
+                            text = "Voice to Character",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                         Text(
-                            text = "Auto Lip Sync, Eye Blink, Eyebrows & Head Motion for $characterName",
+                            text = characterName,
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldSuccess,
                             maxLines = 1,
@@ -209,7 +208,6 @@ fun VoiceToCharacterDialog(
                     }
                 }
 
-                // Language Selection (Hindi + English)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -236,7 +234,6 @@ fun VoiceToCharacterDialog(
                     )
                 }
 
-                // AI Expression Choreography Toggle
                 Surface(
                     color = StudioSurfaceElevated,
                     shape = RoundedCornerShape(12.dp),
@@ -248,34 +245,30 @@ fun VoiceToCharacterDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CyanSecondary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = CyanSecondary, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text("AI Emotion & Body Choreography", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                                Text("Uses Firebase AI Logic to direct eye gaze, eyebrows & expressions from speech", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                            }
+                            Text("Expressive Body Choreography", style = MaterialTheme.typography.labelLarge, color = Color.White)
                         }
                         Switch(
-                            checked = useAiEnhancement,
-                            onCheckedChange = { useAiEnhancement = it },
-                            modifier = Modifier.testTag("voice_ai_toggle")
+                            checked = expressiveMotion,
+                            onCheckedChange = { expressiveMotion = it },
+                            modifier = Modifier.testTag("voice_choreo_toggle")
                         )
                     }
                 }
 
                 if (permissionDeniedNote) {
                     Text(
-                        text = "Microphone permission is required to record your voice for lip-sync.",
+                        text = "Microphone permission required",
                         style = MaterialTheme.typography.labelSmall,
                         color = CrimsonError
                     )
                 }
 
-                // Record Voice & Auto-Animate CTA
                 Button(
                     onClick = {
                         if (isRecordingMic) {
-                            onStopVoiceRecordingAndAnimate(characterId, languageTag, useAiEnhancement)
+                            onStopVoiceRecordingAndAnimate(characterId, languageTag, expressiveMotion)
                         } else {
                             val granted = ContextCompat.checkSelfPermission(
                                 context,
@@ -296,35 +289,25 @@ fun VoiceToCharacterDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("voice_record_anim_btn")
                 ) {
-                    Icon(
-                        if (isRecordingMic) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = null
-                    )
+                    Icon(if (isRecordingMic) Icons.Default.Stop else Icons.Default.Mic, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isRecordingMic) {
-                            "Stop & Generate Lip-Sync (${String.format("%.1fs", micRecordSec)})"
+                            "Stop & Lip-Sync (${String.format("%.1fs", micRecordSec)})"
                         } else {
-                            "Record Voice & Auto-Animate"
+                            "Record Voice & Animate"
                         },
                         fontWeight = FontWeight.Bold
                     )
                 }
 
                 if (isRecordingMic) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LinearProgressIndicator(
-                            progress = { audioAmplitude.coerceIn(0.05f, 1f) },
-                            color = EmeraldSuccess,
-                            trackColor = StudioSurfaceElevated,
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
-                        )
-                        Text(
-                            text = if (languageTag.startsWith("hi", true)) "Listening (Hindi)... बोलिए!" else "Listening (English)... Speak naturally!",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldSuccess
-                        )
-                    }
+                    LinearProgressIndicator(
+                        progress = { audioAmplitude.coerceIn(0.05f, 1f) },
+                        color = EmeraldSuccess,
+                        trackColor = StudioSurfaceElevated,
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                    )
                 }
 
                 if (isGeneratingVoiceAnim) {
@@ -334,7 +317,7 @@ fun VoiceToCharacterDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = CyanSecondary, strokeWidth = 2.dp)
-                        Text(voiceAnimStatus ?: "Generating keyframes...", style = MaterialTheme.typography.labelMedium, color = CyanSecondary)
+                        Text(voiceAnimStatus ?: "Processing...", style = MaterialTheme.typography.labelMedium, color = CyanSecondary)
                     }
                 } else if (!voiceAnimStatus.isNullOrBlank()) {
                     Surface(
@@ -351,13 +334,12 @@ fun VoiceToCharacterDialog(
                     }
                 }
 
-                // Regenerate & Keyframe Controls
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onRegenerateVoiceAnim(characterId, languageTag, useAiEnhancement) },
+                        onClick = { onRegenerateVoiceAnim(characterId, languageTag, expressiveMotion) },
                         enabled = !isRecordingMic && !isGeneratingVoiceAnim && (linkedTrackId != null || voiceTracks.isNotEmpty()),
                         modifier = Modifier.weight(1f).height(44.dp).testTag("voice_regenerate_btn")
                     ) {
@@ -372,17 +354,12 @@ fun VoiceToCharacterDialog(
                         },
                         modifier = Modifier.weight(1f).height(44.dp)
                     ) {
-                        Text("Edit in Timeline ($keyframeCount)", maxLines = 1)
+                        Text("Keys ($keyframeCount)", maxLines = 1)
                     }
                 }
 
                 if (voiceTracks.isNotEmpty()) {
                     HorizontalDivider(color = StudioBorder)
-                    Text(
-                        text = "Or Generate Animation from Existing Voice Track",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
-                    )
                     voiceTracks.forEach { track: AudioTrackItem ->
                         val isLinked = track.id == linkedTrackId || track.syncedCharacterId == characterId
                         Surface(
@@ -392,7 +369,7 @@ fun VoiceToCharacterDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = !isGeneratingVoiceAnim) {
-                                    onGenerateFromAudioTrack(characterId, track.id, languageTag, useAiEnhancement)
+                                    onGenerateFromAudioTrack(characterId, track.id, languageTag, expressiveMotion)
                                 }
                         ) {
                             Row(
@@ -403,7 +380,7 @@ fun VoiceToCharacterDialog(
                                 Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(track.title, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${String.format("%.1fs", track.durationSec)} • @ ${String.format("%.1fs", track.startTimeSec)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    Text("${String.format("%.1fs", track.durationSec)} @ ${String.format("%.1fs", track.startTimeSec)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                                 }
                                 Text(
                                     text = if (isLinked) "Synced" else "Animate",
@@ -428,6 +405,8 @@ fun PngFaceRigDialog(
     onUpdateCharacter: ((CharacterLayer) -> CharacterLayer) -> Unit,
     onImportCustomViseme: (String, MouthViseme, Uri) -> Unit,
     onClearCustomViseme: (String, MouthViseme) -> Unit,
+    onSaveCalibration: (String) -> Unit = {},
+    onResetMouthCalibration: (String) -> Unit = {},
     onSnapshotKeyframe: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -458,8 +437,16 @@ fun PngFaceRigDialog(
     val curHeadTilt = selectedSprite?.headTiltDeg ?: selectedChar?.headTiltDeg ?: 0f
     val curAutoBlink = selectedSprite?.autoBlinkEnabled ?: selectedChar?.autoBlinkEnabled ?: true
 
+    val curMouthOffX = selectedSprite?.mouthOffsetX ?: selectedChar?.mouthOffsetX ?: 0f
+    val curMouthOffY = selectedSprite?.mouthOffsetY ?: selectedChar?.mouthOffsetY ?: 0f
+    val curMouthWidth = selectedSprite?.mouthWidthScale ?: selectedChar?.mouthWidthScale ?: 1f
+    val curMouthHeight = selectedSprite?.mouthHeightScale ?: selectedChar?.mouthHeightScale ?: 1f
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            selectedSprite?.let { onSaveCalibration(it.spriteSheetPath) }
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -468,7 +455,7 @@ fun PngFaceRigDialog(
             border = BorderStroke(1.dp, StudioBorder),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 720.dp)
+                .heightIn(max = 740.dp)
                 .testTag("png_face_rig_dialog")
         ) {
             Column(
@@ -487,7 +474,7 @@ fun PngFaceRigDialog(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = if (selectedSprite != null) "PNG Mouth, Eyes & Face Rig" else "Eyes, Brows & Expression Rig",
+                                text = "Face & Mouth Calibration",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
@@ -499,12 +486,17 @@ fun PngFaceRigDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = {
+                            selectedSprite?.let { onSaveCalibration(it.spriteSheetPath) }
+                            onDismiss()
+                        }
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
                     }
                 }
 
-                // Live Preview Canvas (Checkerboard preserves transparent PNG visibility)
+                // Live Preview Canvas with accurate Head-Local box tracking
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -523,11 +515,19 @@ fun PngFaceRigDialog(
                             .fillMaxSize()
                             .then(
                                 if (selectedSprite != null && currentTargetRect != null) {
-                                    Modifier.pointerInput(activeBox, selectedSprite.id) {
+                                    Modifier.pointerInput(activeBox, selectedSprite.id, selectedSprite.rigMode, selectedSprite.headBoxInImage) {
                                         detectDragGestures { change, dragAmount ->
                                             change.consume()
-                                            val dx = dragAmount.x / size.width.coerceAtLeast(1)
-                                            val dy = dragAmount.y / size.height.coerceAtLeast(1)
+                                            val w = size.width.toFloat().coerceAtLeast(1f)
+                                            val h = size.height.toFloat().coerceAtLeast(1f)
+                                            val refRect = if (selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG) {
+                                                val bmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(context, selectedSprite.spriteSheetPath)
+                                                ChromaToonsSpriteRig.computeSinglePngPreviewRects(w, h, selectedSprite, bmp).second
+                                            } else {
+                                                android.graphics.RectF(w * 0.38f, h * 0.14f, w * 0.62f, h * 0.42f)
+                                            }
+                                            val dx = dragAmount.x / refRect.width().coerceAtLeast(24f)
+                                            val dy = dragAmount.y / refRect.height().coerceAtLeast(24f)
                                             onUpdateSprite { sp ->
                                                 when (activeBox) {
                                                     RigBoxTarget.MOUTH -> sp.copy(
@@ -552,7 +552,6 @@ fun PngFaceRigDialog(
                                 } else Modifier
                             )
                     ) {
-                        // Draw checkerboard for alpha transparency feedback
                         val cell = 18.dp.toPx()
                         val cols = (size.width / cell).toInt() + 1
                         val rows = (size.height / cell).toInt() + 1
@@ -649,38 +648,42 @@ fun PngFaceRigDialog(
                             }
                         }
 
-                        // Draw interactive rigging boxes when in Single PNG mode or custom overlay enabled
+                        // Head-local wireframe boxes
                         if (selectedSprite != null && (selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG || selectedSprite.useCustomFacialOverlay)) {
+                            val headRef = if (selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG) {
+                                val bmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(context, selectedSprite.spriteSheetPath)
+                                ChromaToonsSpriteRig.computeSinglePngPreviewRects(size.width, size.height, selectedSprite, bmp).second
+                            } else {
+                                android.graphics.RectF(size.width * 0.38f, size.height * 0.14f, size.width * 0.62f, size.height * 0.42f)
+                            }
+                            drawRect(
+                                color = Color.White.copy(alpha = 0.25f),
+                                topLeft = Offset(headRef.left, headRef.top),
+                                size = Size(headRef.width(), headRef.height()),
+                                style = Stroke(width = 1.dp.toPx())
+                            )
                             listOf(
                                 Triple(RigBoxTarget.MOUTH, selectedSprite.mouthBox, activeBox == RigBoxTarget.MOUTH),
                                 Triple(RigBoxTarget.EYES, selectedSprite.eyesBox, activeBox == RigBoxTarget.EYES),
                                 Triple(RigBoxTarget.EYEBROWS, selectedSprite.eyebrowsBox, activeBox == RigBoxTarget.EYEBROWS)
                             ).forEach { (target, rect, isActive) ->
-                                val bw = rect.w * size.width
-                                val bh = rect.h * size.height
-                                val bx = rect.x * size.width - bw / 2f
-                                val by = rect.y * size.height - bh / 2f
+                                val ox = if (target == RigBoxTarget.MOUTH) selectedSprite.mouthOffsetX else 0f
+                                val oy = if (target == RigBoxTarget.MOUTH) selectedSprite.mouthOffsetY else 0f
+                                val ws = if (target == RigBoxTarget.MOUTH) selectedSprite.mouthWidthScale else 1f
+                                val hs = if (target == RigBoxTarget.MOUTH) selectedSprite.mouthHeightScale else 1f
+                                val bw = rect.w * ws * headRef.width()
+                                val bh = rect.h * hs * headRef.height()
+                                val bx = headRef.left + (rect.x + ox) * headRef.width() - bw / 2f
+                                val by = headRef.top + (rect.y + oy) * headRef.height() - bh / 2f
                                 drawRect(
-                                    color = target.color.copy(alpha = if (isActive) 0.95f else 0.4f),
+                                    color = target.color.copy(alpha = if (isActive) 0.95f else 0.45f),
                                     topLeft = Offset(bx, by),
                                     size = Size(bw, bh),
-                                    style = Stroke(width = if (isActive) 3.dp.toPx() else 1.5.dp.toPx())
+                                    style = Stroke(width = if (isActive) 2.5.dp.toPx() else 1.2.dp.toPx())
                                 )
                             }
                         }
                     }
-
-                    // Test Viseme pill indicator top-left
-                    Text(
-                        text = if (selectedSprite != null) "Drag inside preview to move ${activeBox.label}" else "Live Face Preview",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .background(Color(0xAA0E121E), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
                 }
 
                 // Test Viseme Strip
@@ -689,7 +692,6 @@ fun PngFaceRigDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Test Lip:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     MouthViseme.entries.forEach { vis ->
                         FilterChip(
                             selected = testViseme == vis,
@@ -699,8 +701,80 @@ fun PngFaceRigDialog(
                     }
                 }
 
+                // Adjust Lips / Mouth Calibration (works on BOTH Sprite & Vector characters)
+                Surface(
+                    color = StudioSurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StudioBorder)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Adjust Lips", style = MaterialTheme.typography.titleSmall, color = CyanSecondary)
+                            TextButton(
+                                onClick = {
+                                    if (selectedSprite != null) {
+                                        onUpdateSprite {
+                                            it.copy(
+                                                mouthBox = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f),
+                                                eyesBox = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f),
+                                                eyebrowsBox = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f),
+                                                mouthOffsetX = 0f,
+                                                mouthOffsetY = 0f,
+                                                mouthWidthScale = 1f,
+                                                mouthHeightScale = 1f
+                                            )
+                                        }
+                                        onResetMouthCalibration(selectedSprite.spriteSheetPath)
+                                    } else {
+                                        onUpdateCharacter {
+                                            it.copy(mouthOffsetX = 0f, mouthOffsetY = 0f, mouthWidthScale = 1f, mouthHeightScale = 1f)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("reset_mouth_calibration_btn")
+                            ) {
+                                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset")
+                            }
+                        }
+
+                        MouthNudgeSlider(
+                            label = "Offset X: ${String.format("%.2f", curMouthOffX)}",
+                            value = curMouthOffX,
+                            range = -0.35f..0.35f,
+                            step = 0.02f,
+                            onValueChange = { nv ->
+                                if (selectedSprite != null) onUpdateSprite { it.copy(mouthOffsetX = nv) }
+                                else onUpdateCharacter { it.copy(mouthOffsetX = nv) }
+                            }
+                        )
+                        MouthNudgeSlider(
+                            label = "Offset Y: ${String.format("%.2f", curMouthOffY)}",
+                            value = curMouthOffY,
+                            range = -0.35f..0.35f,
+                            step = 0.02f,
+                            onValueChange = { nv ->
+                                if (selectedSprite != null) onUpdateSprite { it.copy(mouthOffsetY = nv) }
+                                else onUpdateCharacter { it.copy(mouthOffsetY = nv) }
+                            }
+                        )
+                        RigCompactSlider("Lip Width: ${(curMouthWidth * 100).roundToInt()}%", curMouthWidth, 0.4f..2.0f) { nw ->
+                            if (selectedSprite != null) onUpdateSprite { it.copy(mouthWidthScale = nw) }
+                            else onUpdateCharacter { it.copy(mouthWidthScale = nw) }
+                        }
+                        RigCompactSlider("Lip Height: ${(curMouthHeight * 100).roundToInt()}%", curMouthHeight, 0.4f..2.0f) { nh ->
+                            if (selectedSprite != null) onUpdateSprite { it.copy(mouthHeightScale = nh) }
+                            else onUpdateCharacter { it.copy(mouthHeightScale = nh) }
+                        }
+                    }
+                }
+
                 if (selectedSprite != null) {
-                    // Rig Mode Toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -737,80 +811,21 @@ fun PngFaceRigDialog(
                             Spacer(Modifier.width(6.dp))
                             Text("Facial Overlay", style = MaterialTheme.typography.labelMedium, color = Color.White)
                         }
-                        TextButton(
-                            onClick = {
-                                onUpdateSprite {
-                                    it.copy(
-                                        mouthBox = NormalizedFaceRect(0.50f, 0.34f, 0.22f, 0.12f),
-                                        eyesBox = NormalizedFaceRect(0.50f, 0.23f, 0.30f, 0.10f),
-                                        eyebrowsBox = NormalizedFaceRect(0.50f, 0.17f, 0.32f, 0.08f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RigBoxTarget.entries.forEach { target ->
+                                FilterChip(
+                                    selected = activeBox == target,
+                                    onClick = { activeBox = target },
+                                    label = { Text(target.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = target.color.copy(alpha = 0.25f),
+                                        selectedLabelColor = target.color
                                     )
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Reset Boxes")
-                        }
-                    }
-
-                    // Select Mouth / Eyes / Eyebrows box to drag & resize
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        RigBoxTarget.entries.forEach { target ->
-                            FilterChip(
-                                selected = activeBox == target,
-                                onClick = { activeBox = target },
-                                label = { Text(target.label, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = target.color.copy(alpha = 0.25f),
-                                    selectedLabelColor = target.color
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    val boxRect = when (activeBox) {
-                        RigBoxTarget.MOUTH -> selectedSprite.mouthBox
-                        RigBoxTarget.EYES -> selectedSprite.eyesBox
-                        RigBoxTarget.EYEBROWS -> selectedSprite.eyebrowsBox
-                    }
-                    RigCompactSlider(
-                        label = "${activeBox.label} W: ${(boxRect.w * 100).roundToInt()}%",
-                        value = boxRect.w,
-                        range = 0.06f..0.65f
-                    ) { nw ->
-                        onUpdateSprite { sp ->
-                            when (activeBox) {
-                                RigBoxTarget.MOUTH -> sp.copy(mouthBox = ChromaToonsSpriteRig.clampFaceRect(sp.mouthBox.copy(w = nw)))
-                                RigBoxTarget.EYES -> sp.copy(eyesBox = ChromaToonsSpriteRig.clampFaceRect(sp.eyesBox.copy(w = nw)))
-                                RigBoxTarget.EYEBROWS -> sp.copy(eyebrowsBox = ChromaToonsSpriteRig.clampFaceRect(sp.eyebrowsBox.copy(w = nw)))
-                            }
-                        }
-                    }
-                    RigCompactSlider(
-                        label = "${activeBox.label} H: ${(boxRect.h * 100).roundToInt()}%",
-                        value = boxRect.h,
-                        range = 0.04f..0.40f
-                    ) { nh ->
-                        onUpdateSprite { sp ->
-                            when (activeBox) {
-                                RigBoxTarget.MOUTH -> sp.copy(mouthBox = ChromaToonsSpriteRig.clampFaceRect(sp.mouthBox.copy(h = nh)))
-                                RigBoxTarget.EYES -> sp.copy(eyesBox = ChromaToonsSpriteRig.clampFaceRect(sp.eyesBox.copy(h = nh)))
-                                RigBoxTarget.EYEBROWS -> sp.copy(eyebrowsBox = ChromaToonsSpriteRig.clampFaceRect(sp.eyebrowsBox.copy(h = nh)))
+                                )
                             }
                         }
                     }
 
-                    // Custom Viseme PNG Upload Slots
-                    Text(
-                        text = "Custom Mouth Viseme PNGs (Optional)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -838,9 +853,7 @@ fun PngFaceRigDialog(
                                             Icons.Default.Close,
                                             contentDescription = "Clear ${vis.label}",
                                             tint = CrimsonError,
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clickable { onClearCustomViseme(selectedSprite.id, vis) }
+                                            modifier = Modifier.size(14.dp).clickable { onClearCustomViseme(selectedSprite.id, vis) }
                                         )
                                     }
                                 }
@@ -851,7 +864,6 @@ fun PngFaceRigDialog(
 
                 HorizontalDivider(color = StudioBorder)
 
-                // Emotion & Auto-Blink
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -866,7 +878,7 @@ fun PngFaceRigDialog(
                             }
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Auto Eye Blink", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                        Text("Auto Blink", style = MaterialTheme.typography.labelMedium, color = Color.White)
                     }
                     Button(
                         onClick = onSnapshotKeyframe,
@@ -896,7 +908,6 @@ fun PngFaceRigDialog(
                     }
                 }
 
-                // Independent Eye, Eyebrow, and Head Controls
                 RigCompactSlider("Eye Blink: ${(curBlink * 100).roundToInt()}%", curBlink, 0f..1f) { v ->
                     if (selectedSprite != null) onUpdateSprite { it.copy(eyeBlink = v) }
                     else onUpdateCharacter { it.copy(eyeBlink = v) }
@@ -909,11 +920,11 @@ fun PngFaceRigDialog(
                     if (selectedSprite != null) onUpdateSprite { it.copy(eyeGazeY = v) }
                     else onUpdateCharacter { it.copy(eyeGazeY = v) }
                 }
-                RigCompactSlider("Eyebrow Raise: ${String.format("%.2f", curBrowRaise)}", curBrowRaise, -0.5f..1f) { v ->
+                RigCompactSlider("Brow Raise: ${String.format("%.2f", curBrowRaise)}", curBrowRaise, -0.5f..1f) { v ->
                     if (selectedSprite != null) onUpdateSprite { it.copy(eyebrowRaise = v) }
                     else onUpdateCharacter { it.copy(eyebrowRaise = v) }
                 }
-                RigCompactSlider("Eyebrow Tilt: ${curBrowTilt.roundToInt()}°", curBrowTilt, -25f..25f) { v ->
+                RigCompactSlider("Brow Tilt: ${curBrowTilt.roundToInt()}°", curBrowTilt, -25f..25f) { v ->
                     if (selectedSprite != null) onUpdateSprite { it.copy(eyebrowTiltDeg = v) }
                     else onUpdateCharacter { it.copy(eyebrowTiltDeg = v) }
                 }
@@ -922,6 +933,49 @@ fun PngFaceRigDialog(
                     else onUpdateCharacter { it.copy(headTiltDeg = v) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MouthNudgeSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    onValueChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            modifier = Modifier.width(96.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        IconButton(
+            onClick = { onValueChange((value - step).coerceIn(range.start, range.endInclusive)) },
+            modifier = Modifier.size(30.dp)
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = "Decrease $label", tint = Color.White, modifier = Modifier.size(16.dp))
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = CyanSecondary, activeTrackColor = CyanSecondary),
+            modifier = Modifier.weight(1f).height(26.dp)
+        )
+        IconButton(
+            onClick = { onValueChange((value + step).coerceIn(range.start, range.endInclusive)) },
+            modifier = Modifier.size(30.dp)
+        ) {
+            Icon(Icons.Default.Add, contentDescription = "Increase $label", tint = Color.White, modifier = Modifier.size(16.dp))
         }
     }
 }

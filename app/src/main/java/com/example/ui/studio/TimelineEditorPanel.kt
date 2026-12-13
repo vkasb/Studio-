@@ -76,9 +76,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -158,11 +160,24 @@ fun TimelineEditorPanel(
     onResizeClipLeft: (String, Float, Float) -> Unit,
     onResizeClipRight: (String, Float, Float) -> Unit,
     onAddToLayer: (TimelineLayerType) -> Unit,
+    onInsertFramesAtPlayhead: (Float) -> Unit = {},
+    onDeleteFramesAtPlayhead: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showDurationDialog by remember { mutableStateOf(false) }
     val timelineScrollState = rememberScrollState()
     var pendingPinchScrollPx by remember { mutableStateOf<Float?>(null) }
+    val haptic = LocalHapticFeedback.current
+    var lastSnapEdgeHaptic by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(snapGuideTimeSec) {
+        if (snapGuideTimeSec != null && snapGuideTimeSec != lastSnapEdgeHaptic) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            lastSnapEdgeHaptic = snapGuideTimeSec
+        } else if (snapGuideTimeSec == null) {
+            lastSnapEdgeHaptic = null
+        }
+    }
 
     val curZoom by rememberUpdatedState(timelineZoom)
     val curOnZoomChange by rememberUpdatedState(onTimelineZoomChange)
@@ -319,6 +334,38 @@ fun TimelineEditorPanel(
                 modifier = Modifier.size(34.dp).testTag("timeline_split_btn")
             ) {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split Clip at Playhead", tint = CyanSecondary, modifier = Modifier.size(17.dp))
+            }
+            Surface(
+                color = Color(0xFF23273B),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier
+                    .clickable { onInsertFramesAtPlayhead(1.0f) }
+                    .testTag("timeline_insert_frames_btn")
+            ) {
+                Text(
+                    text = "+1s",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldSuccess,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            Surface(
+                color = Color(0xFF23273B),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier
+                    .clickable { onDeleteFramesAtPlayhead(1.0f) }
+                    .testTag("timeline_delete_frames_btn")
+            ) {
+                Text(
+                    text = "-1s",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CoralPrimary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                )
             }
 
             // 3-Mode Snap Segmented Pill: FREE | SNAP | AUTO ARRANGE
@@ -894,7 +941,7 @@ private fun SplitTimelineTrackArea(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Timeline is empty — add Character, Chroma PNG, Video, Image, Audio, Text, Background or Shape from bottom bar",
+                    text = "Empty Timeline",
                     fontSize = 12.sp,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
@@ -902,8 +949,8 @@ private fun SplitTimelineTrackArea(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 // 1. Background Track Clips (only rendered when clips exist)
@@ -1007,7 +1054,7 @@ private fun SplitTimelineTrackArea(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(40.dp)
+                            .height(30.dp)
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

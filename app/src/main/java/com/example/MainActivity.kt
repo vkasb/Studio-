@@ -65,7 +65,6 @@ import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
 import com.example.model.ProjectCategory
 import com.example.model.TimelineLayerType
-import com.example.ui.studio.ApiKeysHubSheetContent
 import com.example.ui.studio.AudioAndTtsSheetContent
 import com.example.ui.studio.BottomEditorTool
 import com.example.ui.studio.BottomEditorToolbar
@@ -73,8 +72,8 @@ import com.example.ui.studio.CharacterLibrarySheetContent
 import com.example.ui.studio.LayerMotionInspectorDialog
 import com.example.ui.studio.MultiFormatExportSheetContent
 import com.example.ui.studio.NewProjectModalContent
-import com.example.ui.studio.OnlineMediaSearchSheetContent
 import com.example.ui.studio.PngFaceRigDialog
+import com.example.ui.studio.ProjectFxAndSettingsDialog
 import com.example.ui.studio.ProjectsManagerSheetContent
 import com.example.ui.studio.ScenesAndPropsSheetContent
 import com.example.ui.studio.StudioHomeScreen
@@ -92,7 +91,6 @@ import com.example.viewmodel.StudioViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.example.engine.configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             VectorStudioTheme {
@@ -122,22 +120,13 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     val timelineZoom by vm.timelineZoom.collectAsStateWithLifecycle()
     val liveDragHud by vm.liveDragHud.collectAsStateWithLifecycle()
     val selectedLayerId by vm.selectedLayerId.collectAsStateWithLifecycle()
+    val ikModeEnabled by vm.ikModeEnabled.collectAsStateWithLifecycle()
     val keyframeTarget by vm.keyframeEditTarget.collectAsStateWithLifecycle()
     val activeSheet by vm.activeSheet.collectAsStateWithLifecycle()
     val audioAmplitude by vm.audioAmplitude.collectAsStateWithLifecycle()
-    val apiSettings by vm.apiSettings.collectAsStateWithLifecycle()
+    val studioSettings by vm.studioSettings.collectAsStateWithLifecycle()
     val ttsStatus by vm.audioEngine.ttsStatus.collectAsStateWithLifecycle()
     val isSynthesizingTts by vm.isSynthesizingTts.collectAsStateWithLifecycle()
-    val apiTestStatus by vm.apiTestStatus.collectAsStateWithLifecycle()
-    val onlineImages by vm.onlineImages.collectAsStateWithLifecycle()
-    val onlineAudio by vm.onlineAudio.collectAsStateWithLifecycle()
-    val onlineSearchCategory by vm.onlineSearchCategory.collectAsStateWithLifecycle()
-    val isSearchingOnline by vm.isSearchingOnline.collectAsStateWithLifecycle()
-    val downloadingId by vm.downloadingAssetId.collectAsStateWithLifecycle()
-    val onlineDownloadProgress by vm.onlineDownloadProgress.collectAsStateWithLifecycle()
-    val onlineDownloadError by vm.onlineDownloadError.collectAsStateWithLifecycle()
-    val previewingAudioUrl by vm.previewingAudioUrl.collectAsStateWithLifecycle()
-    val cachedAssets by vm.cachedAssets.collectAsStateWithLifecycle()
     val savedProjects by vm.savedProjects.collectAsStateWithLifecycle()
     val isExporting by vm.isExporting.collectAsStateWithLifecycle()
     val exportProgress by vm.exportProgress.collectAsStateWithLifecycle()
@@ -150,6 +139,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     var showMotionInspectorDialog by remember { mutableStateOf(false) }
     var showVoiceAnimDialog by remember { mutableStateOf(false) }
     var showFaceRigDialog by remember { mutableStateOf(false) }
+    var showProjectFxDialog by remember { mutableStateOf(false) }
     var requestedBottomTool by remember { mutableStateOf<BottomEditorTool?>(null) }
     var previewAnimSec by remember { mutableFloatStateOf(0f) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -179,13 +169,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
         }
         Box(modifier = Modifier.fillMaxSize()) {
             StudioHomeScreen(
-                currentProject = project,
                 savedProjects = savedProjects,
                 onCreateNewWithCategory = { cat -> vm.openNewProjectDialog(cat) },
                 onOpenProject = vm::enterEditorWithProject,
                 onDuplicateProject = vm::duplicateProject,
-                onDeleteProject = vm::deleteProject,
-                onOpenApiHub = { vm.openSheet(StudioSheetTab.API_HUB) }
+                onDeleteProject = vm::deleteProject
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -212,22 +200,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             pendingProjectCategory = pendingProjectCategory,
                             vm = vm,
                             project = project,
-                            apiSettings = apiSettings,
+                            studioSettings = studioSettings,
                             ttsStatus = ttsStatus,
                             isSynthesizingTts = isSynthesizingTts,
                             isRecordingMic = isRecordingMic,
                             micRecordSec = micRecordSec,
                             isChangingVoice = isChangingVoice,
-                            apiTestStatus = apiTestStatus,
-                            onlineImages = onlineImages,
-                            onlineAudio = onlineAudio,
-                            onlineSearchCategory = onlineSearchCategory,
-                            isSearchingOnline = isSearchingOnline,
-                            downloadingId = downloadingId,
-                            onlineDownloadProgress = onlineDownloadProgress,
-                            onlineDownloadError = onlineDownloadError,
-                            previewingAudioUrl = previewingAudioUrl,
-                            cachedAssets = cachedAssets,
                             savedProjects = savedProjects,
                             isExporting = isExporting,
                             exportProgress = exportProgress,
@@ -461,10 +439,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             Icon(Icons.Default.FolderOpen, contentDescription = "Projects", tint = Color.White)
                         }
                         IconButton(
-                            onClick = { vm.openSheet(StudioSheetTab.API_HUB) },
-                            modifier = Modifier.testTag("top_api_hub_btn")
+                            onClick = { showProjectFxDialog = true },
+                            modifier = Modifier.testTag("top_project_fx_btn")
                         ) {
-                            Icon(Icons.Default.Settings, contentDescription = "API & Studio Settings", tint = Color.White)
+                            Icon(Icons.Default.Settings, contentDescription = "Stage FX & Studio Settings", tint = Color.White)
                         }
                         IconButton(
                             onClick = { vm.openSheet(StudioSheetTab.EXPORT) },
@@ -514,6 +492,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onResetCamera = vm::resetCamera,
                             onToggleAspectRatio = vm::toggleAspectRatio,
                             onToggleChromaKey = vm::toggleChromaKey,
+                            ikModeEnabled = ikModeEnabled,
+                            onToggleIkMode = vm::toggleIkMode,
+                            onToggleOnionSkin = vm::toggleOnionSkin,
+                            onDragIkJoint = vm::dragSelectedCharacterIkJoint,
                             modifier = Modifier.weight(1.05f)
                         )
                         TimelineEditorPanel(
@@ -555,6 +537,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onResizeClipLeft = vm::resizeClipLeft,
                             onResizeClipRight = vm::resizeClipRight,
                             onAddToLayer = ::handleAddToLayer,
+                            onInsertFramesAtPlayhead = vm::insertFramesAtPlayhead,
+                            onDeleteFramesAtPlayhead = vm::deleteFramesAtPlayhead,
                             modifier = Modifier.weight(0.95f)
                         )
                         BottomEditorToolbar(
@@ -583,6 +567,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onDuplicateSelected = vm::duplicateSelectedLayer,
                             onDeleteSelected = vm::deleteSelectedLayer,
                             onFlipSelected = vm::flipSelectedLayer,
+                            onFlipSelectedVertical = vm::flipSelectedLayerVertical,
+                            onOpenStageFx = { showProjectFxDialog = true },
                             onBringFront = vm::bringSelectedToFront,
                             onSendBack = vm::sendSelectedToBack,
                             onRecordKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
@@ -594,6 +580,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onUpdateVideo = vm::updateSelectedVideo,
                             onUpdateShape = vm::updateSelectedShape,
                             onUpdateProp = vm::updateSelectedProp,
+                            onUpdateSceneKeyframe = vm::updateSceneKeyframe,
                             onUpdateTextOverlay = vm::updateTextOverlay,
                             onUpdateAudioTrack = vm::updateAudioTrack,
                             onToggleAudioMute = vm::toggleAudioMute,
@@ -615,22 +602,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             pendingProjectCategory = pendingProjectCategory,
                             vm = vm,
                             project = project,
-                            apiSettings = apiSettings,
+                            studioSettings = studioSettings,
                             ttsStatus = ttsStatus,
                             isSynthesizingTts = isSynthesizingTts,
                             isRecordingMic = isRecordingMic,
                             micRecordSec = micRecordSec,
                             isChangingVoice = isChangingVoice,
-                            apiTestStatus = apiTestStatus,
-                            onlineImages = onlineImages,
-                            onlineAudio = onlineAudio,
-                            onlineSearchCategory = onlineSearchCategory,
-                            isSearchingOnline = isSearchingOnline,
-                            downloadingId = downloadingId,
-                            onlineDownloadProgress = onlineDownloadProgress,
-                            onlineDownloadError = onlineDownloadError,
-                            previewingAudioUrl = previewingAudioUrl,
-                            cachedAssets = cachedAssets,
                             savedProjects = savedProjects,
                             isExporting = isExporting,
                             exportProgress = exportProgress,
@@ -664,6 +641,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onResetCamera = vm::resetCamera,
                         onToggleAspectRatio = vm::toggleAspectRatio,
                         onToggleChromaKey = vm::toggleChromaKey,
+                        ikModeEnabled = ikModeEnabled,
+                        onToggleIkMode = vm::toggleIkMode,
+                        onToggleOnionSkin = vm::toggleOnionSkin,
+                        onDragIkJoint = vm::dragSelectedCharacterIkJoint,
                         modifier = Modifier.weight(1.05f)
                     )
                     TimelineEditorPanel(
@@ -705,6 +686,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onResizeClipLeft = vm::resizeClipLeft,
                         onResizeClipRight = vm::resizeClipRight,
                         onAddToLayer = ::handleAddToLayer,
+                        onInsertFramesAtPlayhead = vm::insertFramesAtPlayhead,
+                        onDeleteFramesAtPlayhead = vm::deleteFramesAtPlayhead,
                         modifier = Modifier.weight(0.95f)
                     )
                     BottomEditorToolbar(
@@ -733,6 +716,8 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onDuplicateSelected = vm::duplicateSelectedLayer,
                         onDeleteSelected = vm::deleteSelectedLayer,
                         onFlipSelected = vm::flipSelectedLayer,
+                        onFlipSelectedVertical = vm::flipSelectedLayerVertical,
+                        onOpenStageFx = { showProjectFxDialog = true },
                         onBringFront = vm::bringSelectedToFront,
                         onSendBack = vm::sendSelectedToBack,
                         onRecordKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
@@ -744,6 +729,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onUpdateVideo = vm::updateSelectedVideo,
                         onUpdateShape = vm::updateSelectedShape,
                         onUpdateProp = vm::updateSelectedProp,
+                        onUpdateSceneKeyframe = vm::updateSceneKeyframe,
                         onUpdateTextOverlay = vm::updateTextOverlay,
                         onUpdateAudioTrack = vm::updateAudioTrack,
                         onToggleAudioMute = vm::toggleAudioMute,
@@ -772,22 +758,12 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                                 pendingProjectCategory = pendingProjectCategory,
                                 vm = vm,
                                 project = project,
-                                apiSettings = apiSettings,
+                                studioSettings = studioSettings,
                                 ttsStatus = ttsStatus,
                                 isSynthesizingTts = isSynthesizingTts,
                                 isRecordingMic = isRecordingMic,
                                 micRecordSec = micRecordSec,
                                 isChangingVoice = isChangingVoice,
-                                apiTestStatus = apiTestStatus,
-                                onlineImages = onlineImages,
-                                onlineAudio = onlineAudio,
-                                onlineSearchCategory = onlineSearchCategory,
-                                isSearchingOnline = isSearchingOnline,
-                                downloadingId = downloadingId,
-                                onlineDownloadProgress = onlineDownloadProgress,
-                                onlineDownloadError = onlineDownloadError,
-                                previewingAudioUrl = previewingAudioUrl,
-                                cachedAssets = cachedAssets,
                                 savedProjects = savedProjects,
                                 isExporting = isExporting,
                                 exportProgress = exportProgress,
@@ -803,6 +779,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
 
     if (showMotionInspectorDialog && isStageObjectSelected) {
         LayerMotionInspectorDialog(
+            project = project,
             projectDurationSec = project.durationSec,
             spriteCharacter = selectedSprite,
             character = selectedChar,
@@ -845,8 +822,24 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
             onUpdateCharacter = vm::updateSelectedCharacter,
             onImportCustomViseme = vm::importCustomVisemePng,
             onClearCustomViseme = vm::clearCustomVisemePng,
+            onSaveCalibration = vm::saveCalibrationToDb,
+            onResetMouthCalibration = vm::resetMouthCalibration,
             onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
             onDismiss = { showFaceRigDialog = false }
+        )
+    }
+
+    if (showProjectFxDialog) {
+        ProjectFxAndSettingsDialog(
+            project = project,
+            studioSettings = studioSettings,
+            onUpdateChromaKey = vm::updateChromaKeyConfig,
+            onUpdateColorGrading = vm::updateColorGrading,
+            onUpdateCameraShake = vm::updateCameraShake,
+            onToggleOnionSkin = vm::toggleOnionSkin,
+            onSetAutoDuckingDefault = vm::setAutoDuckingDefault,
+            onSetMagnetSnapDefault = vm::setMagnetSnapDefault,
+            onDismiss = { showProjectFxDialog = false }
         )
     }
 }
@@ -857,22 +850,12 @@ private fun StudioSheetHostContent(
     pendingProjectCategory: ProjectCategory,
     vm: StudioViewModel,
     project: com.example.model.StudioProject,
-    apiSettings: com.example.data.local.StudioApiSettings,
+    studioSettings: com.example.data.local.StudioSettings,
     ttsStatus: String,
     isSynthesizingTts: Boolean,
     isRecordingMic: Boolean,
     micRecordSec: Float,
     isChangingVoice: Boolean,
-    apiTestStatus: String?,
-    onlineImages: List<com.example.model.OnlineMediaResult>,
-    onlineAudio: List<com.example.model.OnlineMediaResult>,
-    onlineSearchCategory: com.example.model.OnlineAssetCategory,
-    isSearchingOnline: Boolean,
-    downloadingId: String?,
-    onlineDownloadProgress: Float,
-    onlineDownloadError: String?,
-    previewingAudioUrl: String?,
-    cachedAssets: List<com.example.data.local.CachedAssetEntity>,
     savedProjects: List<com.example.model.StudioProject>,
     isExporting: Boolean,
     exportProgress: Float,
@@ -886,26 +869,9 @@ private fun StudioSheetHostContent(
             onAddProp = vm::addBuiltInProp,
             onImportGalleryImage = vm::importGalleryImage
         )
-        StudioSheetTab.ONLINE_MEDIA -> OnlineMediaSearchSheetContent(
-            onlineImages = onlineImages,
-            onlineAudio = onlineAudio,
-            cachedAssets = cachedAssets,
-            selectedCategory = onlineSearchCategory,
-            isSearching = isSearchingOnline,
-            downloadingId = downloadingId,
-            downloadProgress = onlineDownloadProgress,
-            downloadError = onlineDownloadError,
-            previewingAudioUrl = previewingAudioUrl,
-            onSearchImages = vm::searchOnlineImages,
-            onSearchAudio = vm::searchOnlineAudio,
-            onToggleAudioPreview = vm::toggleOnlineAudioPreview,
-            onDownloadAndImport = vm::downloadAndImportOnlineAsset,
-            onClearDownloadError = vm::clearOnlineDownloadError,
-            onApplyCachedAsset = vm::applyCachedAsset
-        )
         StudioSheetTab.AUDIO_TTS -> AudioAndTtsSheetContent(
             project = project,
-            apiSettings = apiSettings,
+            studioSettings = studioSettings,
             ttsStatus = ttsStatus,
             isSynthesizing = isSynthesizingTts,
             isRecordingMic = isRecordingMic,
@@ -918,28 +884,14 @@ private fun StudioSheetHostContent(
             onToggleVisibility = vm::toggleLayerVisibility,
             onToggleLock = vm::toggleLayerLock,
             onScriptChange = vm::updateScriptText,
-            onSelectEngine = vm::setActiveTtsEngine,
             onSetOfflineParams = vm::setOfflineTtsParams,
+            onSetTtsLanguage = vm::setTtsLanguageTag,
             onSpeakOfflinePreview = vm::speakOfflineLivePreview,
-            onGenerateScriptWithGemini = vm::generateHindiScriptWithGemini,
             onSynthesizeToTimeline = vm::synthesizeScriptToTimeline,
             onImportLocalAudio = vm::importLocalAudio,
             onVolumeChange = vm::setTrackVolume,
-            onRemoveAudioTrack = vm::removeAudioTrack,
-            onOpenApiHub = { vm.openSheet(StudioSheetTab.API_HUB) },
-            onOpenOnlineAudio = { vm.openSheet(StudioSheetTab.ONLINE_MEDIA) }
-        )
-        StudioSheetTab.API_HUB -> ApiKeysHubSheetContent(
-            apiSettings = apiSettings,
-            apiTestStatus = apiTestStatus,
-            onSaveGeminiKey = vm::saveGeminiKey,
-            onTestGeminiKey = vm::testGeminiConnection,
-            onSetGeminiVoice = vm::setGeminiVoice,
-            onSaveGoogleCloudKey = vm::saveGoogleCloudTtsKey,
-            onSetGoogleCloudVoice = vm::setGoogleCloudVoice,
-            onAddCustomConnection = vm::addOrUpdateCustomConnection,
-            onSelectCustomConnection = vm::selectCustomConnection,
-            onDeleteCustomConnection = vm::deleteCustomConnection
+            onUpdateAudioFadeAndDucking = vm::updateAudioFadeAndDucking,
+            onRemoveAudioTrack = vm::removeAudioTrack
         )
         StudioSheetTab.TEXT_OVERLAYS -> TextOverlaySheetContent(
             project = project,

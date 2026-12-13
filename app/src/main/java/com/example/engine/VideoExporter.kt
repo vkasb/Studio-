@@ -562,6 +562,9 @@ class VideoExporter(private val context: Context) {
     private fun mixProjectAudioPcm(project: StudioProject, sampleRate: Int): ShortArray {
         val totalSamples = (project.durationSec * sampleRate).toInt().coerceAtLeast(sampleRate)
         val mix = FloatArray(totalSamples)
+        val voiceRanges = project.audioTracks
+            .filter { !it.isBgm && it.isVisible && !it.isMuted && it.durationSec > 0.05f }
+            .map { it.startTimeSec to (it.startTimeSec + it.durationSec) }
 
         for (track in project.audioTracks) {
             if (!track.isVisible || track.isMuted || track.filePath.isBlank() || !File(track.filePath).exists()) continue
@@ -596,7 +599,13 @@ class VideoExporter(private val context: Context) {
                 val fadeInGain = if (fadeInSamples > 0 && i < fadeInSamples) i.toFloat() / fadeInSamples else 1f
                 val rem = limit - 1 - i
                 val fadeOutGain = if (fadeOutSamples > 0 && rem < fadeOutSamples) (rem.coerceAtLeast(0)).toFloat() / fadeOutSamples else 1f
-                mix[dstIdx] += trackPcm[srcIdx] * vol * fadeInGain * fadeOutGain
+                val dstTimeSec = dstIdx.toFloat() / sampleRate.toFloat()
+                val duckMul = if (track.isBgm && track.autoDuckingEnabled) {
+                    AudioMixerAndTtsEngine.computeAutoDuckingMultiplier(dstTimeSec, voiceRanges)
+                } else {
+                    1.0f
+                }
+                mix[dstIdx] += trackPcm[srcIdx] * vol * fadeInGain * fadeOutGain * duckMul
             }
         }
 

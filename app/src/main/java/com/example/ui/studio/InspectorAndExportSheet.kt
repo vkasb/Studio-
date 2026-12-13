@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -64,14 +66,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.local.StudioSettings
 import com.example.engine.ExportResult
 import com.example.model.AspectRatioMode
+import com.example.model.BoneAttachmentTarget
+import com.example.model.CameraShakePreset
 import com.example.model.CharacterEmotion
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.ChromaKeyConfig
+import com.example.model.ColorGradingConfig
 import com.example.model.ExportFormat
 import com.example.model.ExportResolutionPreset
+import com.example.model.ParentLinkConfig
 import com.example.model.PropLayer
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
@@ -89,6 +97,7 @@ import com.example.ui.theme.TextSecondary
 
 @Composable
 fun LayerMotionInspectorDialog(
+    project: StudioProject? = null,
     projectDurationSec: Float,
     spriteCharacter: SpriteCharacterLayer?,
     character: CharacterLayer?,
@@ -162,9 +171,12 @@ fun LayerMotionInspectorDialog(
                             modifier = Modifier.weight(1f)
                         ) { Text("Lock Still") }
                     }
-                    Text("Chroma Pose (${spriteCharacter.activityKeyframes.size} recorded keyframes)", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        CharacterPose.entries.take(4).forEach { p ->
+                    Text("Chroma Pose (${spriteCharacter.activityKeyframes.size} keys)", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CharacterPose.entries.forEach { p ->
                             FilterChip(
                                 selected = spriteCharacter.pose == p,
                                 onClick = { onUpdateSpriteCharacter { it.copy(pose = p) } },
@@ -172,9 +184,22 @@ fun LayerMotionInspectorDialog(
                             )
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onUpdateSpriteCharacter { it.copy(flippedHorizontal = !it.flippedHorizontal) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (spriteCharacter.flippedHorizontal) "H-Flip ON" else "H-Flip") }
+                        OutlinedButton(
+                            onClick = { onUpdateSpriteCharacter { it.copy(flippedVertical = !it.flippedVertical) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (spriteCharacter.flippedVertical) "V-Flip ON" else "V-Flip") }
+                    }
                     Text("Hand / Prop Variant", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ChromaHandPose.entries.take(3).forEach { hp ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ChromaHandPose.entries.forEach { hp ->
                             FilterChip(
                                 selected = spriteCharacter.handPose == hp,
                                 onClick = { onUpdateSpriteCharacter { it.copy(handPose = hp) } },
@@ -182,6 +207,13 @@ fun LayerMotionInspectorDialog(
                             )
                         }
                     }
+                    ParentLinkInspectorSection(
+                        project = project,
+                        selfId = spriteCharacter.id,
+                        parentLink = spriteCharacter.parentLink,
+                        allowedTargets = listOf(BoneAttachmentTarget.NONE, BoneAttachmentTarget.VEHICLE_SEAT),
+                        onChange = { link -> onUpdateSpriteCharacter { it.copy(parentLink = link) } }
+                    )
                 } else if (character != null) {
                     Text(
                         "Visible Timing: ${String.format("%.1fs", character.startTimeSec)} -> ${String.format("%.1fs", character.endTimeSec)}",
@@ -253,15 +285,35 @@ fun LayerMotionInspectorDialog(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(CharacterPose.STANDING, CharacterPose.WALK, CharacterPose.SEATED_PADMASANA).forEach { p ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CharacterPose.entries.forEach { p ->
                             FilterChip(
                                 selected = character.pose == p,
                                 onClick = { onUpdateCharacter { it.copy(pose = p) } },
-                                label = { Text(p.label) }
+                                label = { Text(p.label, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onUpdateCharacter { it.copy(flippedHorizontal = !it.flippedHorizontal) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (character.flippedHorizontal) "H-Flip ON" else "H-Flip") }
+                        OutlinedButton(
+                            onClick = { onUpdateCharacter { it.copy(flippedVertical = !it.flippedVertical) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (character.flippedVertical) "V-Flip ON" else "V-Flip") }
+                    }
+                    ParentLinkInspectorSection(
+                        project = project,
+                        selfId = character.id,
+                        parentLink = character.parentLink,
+                        allowedTargets = listOf(BoneAttachmentTarget.NONE, BoneAttachmentTarget.VEHICLE_SEAT),
+                        onChange = { link -> onUpdateCharacter { it.copy(parentLink = link) } }
+                    )
                 } else if (shape != null) {
                     Text(
                         "Visible Timing: ${String.format("%.1fs", shape.startTimeSec)} -> ${String.format("%.1fs", shape.endTimeSec)}",
@@ -301,8 +353,15 @@ fun LayerMotionInspectorDialog(
                             onCheckedChange = { sm -> onUpdateShape { it.copy(smoothMotion = sm) } }
                         )
                     }
-                    OutlinedButton(onClick = { onUpdateShape { it.copy(flippedHorizontal = !it.flippedHorizontal) } }) {
-                        Text(if (shape.flippedHorizontal) "Flipped L/R (Reset)" else "Flip Horizontal")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onUpdateShape { it.copy(flippedHorizontal = !it.flippedHorizontal) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (shape.flippedHorizontal) "H-Flip ON" else "H-Flip") }
+                        OutlinedButton(
+                            onClick = { onUpdateShape { it.copy(flippedVertical = !it.flippedVertical) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (shape.flippedVertical) "V-Flip ON" else "V-Flip") }
                     }
                 } else if (prop != null) {
                     Text(
@@ -343,9 +402,23 @@ fun LayerMotionInspectorDialog(
                             onCheckedChange = { sm -> onUpdateProp { it.copy(smoothMotion = sm) } }
                         )
                     }
-                    OutlinedButton(onClick = { onUpdateProp { it.copy(flippedHorizontal = !it.flippedHorizontal) } }) {
-                        Text(if (prop.flippedHorizontal) "Flipped L/R (Reset)" else "Flip Horizontal")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onUpdateProp { it.copy(flippedHorizontal = !it.flippedHorizontal) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (prop.flippedHorizontal) "H-Flip ON" else "H-Flip") }
+                        OutlinedButton(
+                            onClick = { onUpdateProp { it.copy(flippedVertical = !it.flippedVertical) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (prop.flippedVertical) "V-Flip ON" else "V-Flip") }
                     }
+                    ParentLinkInspectorSection(
+                        project = project,
+                        selfId = prop.id,
+                        parentLink = prop.parentLink,
+                        allowedTargets = BoneAttachmentTarget.entries.filter { it != BoneAttachmentTarget.VEHICLE_SEAT },
+                        onChange = { link -> onUpdateProp { it.copy(parentLink = link) } }
+                    )
                 } else if (video != null) {
                     Text(
                         "Visible Timing: ${String.format("%.1fs", video.startTimeSec)} -> ${String.format("%.1fs", video.endTimeSec)}",
@@ -385,8 +458,26 @@ fun LayerMotionInspectorDialog(
                             onCheckedChange = { sm -> onUpdateVideo { it.copy(smoothMotion = sm) } }
                         )
                     }
-                    OutlinedButton(onClick = { onUpdateVideo { it.copy(flippedHorizontal = !it.flippedHorizontal) } }) {
-                        Text(if (video.flippedHorizontal) "Flipped L/R (Reset)" else "Flip Horizontal")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Reverse Playback")
+                        Switch(
+                            checked = video.isReversed,
+                            onCheckedChange = { rev -> onUpdateVideo { it.copy(isReversed = rev) } }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onUpdateVideo { it.copy(flippedHorizontal = !it.flippedHorizontal) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (video.flippedHorizontal) "H-Flip ON" else "H-Flip") }
+                        OutlinedButton(
+                            onClick = { onUpdateVideo { it.copy(flippedVertical = !it.flippedVertical) } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (video.flippedVertical) "V-Flip ON" else "V-Flip") }
                     }
                 }
             }
@@ -849,4 +940,228 @@ fun ProjectsManagerSheetContent(
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun ParentLinkInspectorSection(
+    project: StudioProject?,
+    selfId: String,
+    parentLink: ParentLinkConfig,
+    allowedTargets: List<BoneAttachmentTarget>,
+    onChange: (ParentLinkConfig) -> Unit
+) {
+    if (project == null) return
+    val candidates = remember(project, selfId, allowedTargets) {
+        if (BoneAttachmentTarget.VEHICLE_SEAT in allowedTargets) {
+            project.props.filter { it.id != selfId }.map { it.id to it.name }
+        } else {
+            (project.spriteCharacters.map { it.id to it.name } + project.characters.map { it.id to it.name })
+                .filter { it.first != selfId }
+        }
+    }
+    if (candidates.isEmpty()) return
+
+    HorizontalDivider(color = StudioBorder)
+    Text("Parent Link", style = MaterialTheme.typography.labelMedium, color = CyanSecondary)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        FilterChip(
+            selected = parentLink.parentLayerId == null,
+            onClick = { onChange(ParentLinkConfig()) },
+            label = { Text("None", style = MaterialTheme.typography.labelSmall) }
+        )
+        candidates.forEach { (cid, cname) ->
+            FilterChip(
+                selected = parentLink.parentLayerId == cid,
+                onClick = {
+                    val defTarget = allowedTargets.firstOrNull { it != BoneAttachmentTarget.NONE } ?: BoneAttachmentTarget.NONE
+                    onChange(parentLink.copy(parentLayerId = cid, targetBone = if (parentLink.targetBone == BoneAttachmentTarget.NONE) defTarget else parentLink.targetBone))
+                },
+                label = { Text(cname.take(14), style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+    }
+    if (parentLink.parentLayerId != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            allowedTargets.filter { it != BoneAttachmentTarget.NONE }.forEach { tgt ->
+                FilterChip(
+                    selected = parentLink.targetBone == tgt,
+                    onClick = { onChange(parentLink.copy(targetBone = tgt)) },
+                    label = { Text(tgt.label, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+        Text("Link Offset X ${(parentLink.offsetXNorm * 100).toInt()}% / Y ${(parentLink.offsetYNorm * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+        Slider(
+            value = parentLink.offsetXNorm,
+            onValueChange = { onChange(parentLink.copy(offsetXNorm = it)) },
+            valueRange = -0.25f..0.25f
+        )
+        Slider(
+            value = parentLink.offsetYNorm,
+            onValueChange = { onChange(parentLink.copy(offsetYNorm = it)) },
+            valueRange = -0.25f..0.25f
+        )
+    }
+}
+
+@Composable
+fun ProjectFxAndSettingsDialog(
+    project: StudioProject,
+    studioSettings: StudioSettings,
+    onUpdateChromaKey: (ChromaKeyConfig) -> Unit,
+    onUpdateColorGrading: (ColorGradingConfig) -> Unit,
+    onUpdateCameraShake: (CameraShakePreset) -> Unit,
+    onToggleOnionSkin: () -> Unit,
+    onSetAutoDuckingDefault: (Boolean) -> Unit,
+    onSetMagnetSnapDefault: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ck = project.chromaKeyConfig
+    val cg = project.colorGrading
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Tune, contentDescription = null, tint = CyanSecondary)
+                Text("Stage FX & Studio Settings", style = MaterialTheme.typography.titleMedium)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Onion Skin Ghost Frames", style = MaterialTheme.typography.labelLarge)
+                    Switch(
+                        checked = project.onionSkinEnabled,
+                        onCheckedChange = { onToggleOnionSkin() },
+                        modifier = Modifier.testTag("fx_onion_skin_switch")
+                    )
+                }
+
+                HorizontalDivider(color = StudioBorder)
+                Text("Camera Shake", style = MaterialTheme.typography.labelLarge, color = AmberTertiary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CameraShakePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = project.cameraShakePreset == preset,
+                            onClick = { onUpdateCameraShake(preset) },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = StudioBorder)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Stage Chroma Key", style = MaterialTheme.typography.labelLarge, color = EmeraldSuccess)
+                    Switch(
+                        checked = ck.enabled,
+                        onCheckedChange = { onUpdateChromaKey(ck.copy(enabled = it)) }
+                    )
+                }
+                if (ck.enabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = ck.keyGreen,
+                            onClick = { onUpdateChromaKey(ck.copy(keyGreen = true)) },
+                            label = { Text("Green Screen") }
+                        )
+                        FilterChip(
+                            selected = !ck.keyGreen,
+                            onClick = { onUpdateChromaKey(ck.copy(keyGreen = false)) },
+                            label = { Text("Blue Screen") }
+                        )
+                    }
+                    Text("Key Tolerance ${(ck.threshold * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = ck.threshold,
+                        onValueChange = { onUpdateChromaKey(ck.copy(threshold = it)) },
+                        valueRange = 0.05f..0.60f
+                    )
+                    Text("Edge Smoothness ${(ck.smoothness * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = ck.smoothness,
+                        onValueChange = { onUpdateChromaKey(ck.copy(smoothness = it)) },
+                        valueRange = 0.02f..0.35f
+                    )
+                }
+
+                HorizontalDivider(color = StudioBorder)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Color Grading", style = MaterialTheme.typography.labelLarge, color = CoralPrimary)
+                    TextButton(onClick = { onUpdateColorGrading(ColorGradingConfig()) }) {
+                        Text("Reset")
+                    }
+                }
+                Text("Brightness ${String.format("%.2f", cg.brightness)}", style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = cg.brightness,
+                    onValueChange = { onUpdateColorGrading(cg.copy(brightness = it)) },
+                    valueRange = -0.5f..0.5f
+                )
+                Text("Contrast ${String.format("%.2fx", cg.contrast)}", style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = cg.contrast,
+                    onValueChange = { onUpdateColorGrading(cg.copy(contrast = it)) },
+                    valueRange = 0.5f..1.8f
+                )
+                Text("Saturation ${String.format("%.2fx", cg.saturation)}", style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = cg.saturation,
+                    onValueChange = { onUpdateColorGrading(cg.copy(saturation = it)) },
+                    valueRange = 0f..2.0f
+                )
+
+                HorizontalDivider(color = StudioBorder)
+                Text("Timeline & Audio Defaults", style = MaterialTheme.typography.labelLarge, color = CyanSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-Duck BGM under Voice", style = MaterialTheme.typography.labelMedium)
+                    Switch(
+                        checked = studioSettings.autoDuckingDefault,
+                        onCheckedChange = onSetAutoDuckingDefault
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Magnetic Snap Default", style = MaterialTheme.typography.labelMedium)
+                    Switch(
+                        checked = studioSettings.magnetSnapDefault,
+                        onCheckedChange = onSetMagnetSnapDefault
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }

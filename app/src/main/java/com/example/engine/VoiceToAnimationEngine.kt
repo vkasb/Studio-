@@ -8,16 +8,6 @@ import com.example.model.CharacterEmotion
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
 import com.example.model.MouthViseme
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import com.squareup.moshi.JsonClass
-import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,74 +25,10 @@ import kotlin.math.sqrt
 data class VoiceAnimationResult(
     val keyframes: List<ActivityKeyframe>,
     val detectedEmotion: CharacterEmotion,
-    val usedAiChoreography: Boolean,
-    val aiStatusMessage: String
-)
-
-data class AiChoreographyBeat(
-    val startSec: Float,
-    val endSec: Float,
-    val emotion: CharacterEmotion,
-    val eyebrowRaise: Float,
-    val eyebrowTiltDeg: Float,
-    val headTiltDeg: Float,
-    val eyeGazeX: Float,
-    val eyeGazeY: Float,
-    val pose: CharacterPose,
-    val handPose: ChromaHandPose
-)
-
-@JsonClass(generateAdapter = true)
-data class AiBeatJsonDto(
-    val startSec: Float = 0f,
-    val endSec: Float = 1f,
-    val emotion: String = "NORMAL",
-    val eyebrowRaise: Float = 0.1f,
-    val eyebrowTiltDeg: Float = 0f,
-    val headTiltDeg: Float = 0f,
-    val eyeGazeX: Float = 0f,
-    val eyeGazeY: Float = 0f,
-    val pose: String = "TALK",
-    val handPose: String = "OPEN_PALM"
-)
-
-@JsonClass(generateAdapter = true)
-data class AiChoreographyJsonDto(
-    val overallEmotion: String = "NORMAL",
-    val detectedLanguage: String = "",
-    val summaryLine: String = "",
-    val beats: List<AiBeatJsonDto> = emptyList()
+    val statusMessage: String
 )
 
 object VoiceToAnimationEngine {
-    private val moshi by lazy { Moshi.Builder().build() }
-    private val choreographyAdapter by lazy { moshi.adapter(AiChoreographyJsonDto::class.java) }
-
-    private val choreographySchema by lazy {
-        Schema.obj(
-            mapOf(
-                "overallEmotion" to Schema.string("One of NORMAL, HAPPY, ANGRY, SAD, SURPRISED"),
-                "detectedLanguage" to Schema.string("hi-IN, en-IN, or bilingual"),
-                "summaryLine" to Schema.string("Short 1-sentence summary of the spoken tone"),
-                "beats" to Schema.array(
-                    Schema.obj(
-                        mapOf(
-                            "startSec" to Schema.float("Beat start time in seconds"),
-                            "endSec" to Schema.float("Beat end time in seconds"),
-                            "emotion" to Schema.string("NORMAL, HAPPY, ANGRY, SAD, or SURPRISED"),
-                            "eyebrowRaise" to Schema.float("-0.3 to 0.9"),
-                            "eyebrowTiltDeg" to Schema.float("-20.0 to 20.0"),
-                            "headTiltDeg" to Schema.float("-12.0 to 12.0"),
-                            "eyeGazeX" to Schema.float("-0.8 to 0.8"),
-                            "eyeGazeY" to Schema.float("-0.5 to 0.5"),
-                            "pose" to Schema.string("STANDING, TALK, ANGRY_POSE, or DANCE"),
-                            "handPose" to Schema.string("NEUTRAL, POINT, OPEN_PALM, or RAISED")
-                        )
-                    )
-                )
-            )
-        )
-    }
 
     suspend fun generateAnimationForAudio(
         audioFilePath: String,
@@ -113,8 +39,7 @@ object VoiceToAnimationEngine {
         baseRotationDeg: Float,
         baseFlipped: Boolean,
         languageTag: String,
-        useAiEnhancement: Boolean,
-        transcriptHint: String = "",
+        expressiveMotion: Boolean = true,
         variationSeed: Int = 0
     ): VoiceAnimationResult = withContext(Dispatchers.Default) {
         val pcmData = readAudioAsMonoPcm(audioFilePath)
@@ -127,60 +52,30 @@ object VoiceToAnimationEngine {
             baseScale = baseScale,
             baseRotationDeg = baseRotationDeg,
             baseFlipped = baseFlipped,
+            expressiveMotion = expressiveMotion,
+            languageTag = languageTag,
             variationSeed = variationSeed
         )
 
-        if (!useAiEnhancement || dspKeyframes.isEmpty()) {
-            return@withContext VoiceAnimationResult(
-                keyframes = dspKeyframes,
-                detectedEmotion = dspKeyframes.firstOrNull { it.emotion != CharacterEmotion.NORMAL }?.emotion
-                    ?: CharacterEmotion.NORMAL,
-                usedAiChoreography = false,
-                aiStatusMessage = "Generated ${dspKeyframes.size} lip-sync, eye & gesture keyframes"
-            )
-        }
+        val dominantEmotion = dspKeyframes
+            .filter { it.emotion != CharacterEmotion.NORMAL }
+            .groupingBy { it.emotion }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key ?: CharacterEmotion.NORMAL
 
-        val durationSec = ((dspKeyframes.lastOrNull()?.timeSec ?: trackStartTimeSec) - trackStartTimeSec).coerceAtLeast(0.5f)
-        val aiOutcome = runCatching {
-            requestFirebaseAiChoreography(
-                audioFilePath = audioFilePath,
-                durationSec = durationSec,
-                languageTag = languageTag,
-                transcriptHint = transcriptHint,
-                variationSeed = variationSeed
-            )
-        }
-
-        return@withContext aiOutcome.fold(
-            onSuccess = { (overallEmotion, beats) ->
-                val merged = mergeAiBeatsWithDsp(
-                    dspKeyframes = dspKeyframes,
-                    trackStartTimeSec = trackStartTimeSec,
-                    overallEmotion = overallEmotion,
-                    beats = beats
-                )
-                VoiceAnimationResult(
-                    keyframes = merged,
-                    detectedEmotion = overallEmotion,
-                    usedAiChoreography = true,
-                    aiStatusMessage = "AI + Voice Sync generated ${merged.size} expressive keyframes"
-                )
-            },
-            onFailure = { err ->
-                VoiceAnimationResult(
-                    keyframes = dspKeyframes,
-                    detectedEmotion = CharacterEmotion.NORMAL,
-                    usedAiChoreography = false,
-                    aiStatusMessage = "Voice Sync ready (${dspKeyframes.size} frames). AI fallback skipped: ${err.localizedMessage?.take(48) ?: "offline"}"
-                )
-            }
+        VoiceAnimationResult(
+            keyframes = dspKeyframes,
+            detectedEmotion = dominantEmotion,
+            statusMessage = "Offline Lip-Sync ready: ${dspKeyframes.size} mouth, eye & gesture keyframes"
         )
     }
 
     /**
-     * Pure deterministic multi-band acoustic DSP analyzer (safe on JVM unit tests without Android runtime!).
-     * Extracts frame RMS loudness, Zero-Crossing Rate (ZCR), and speech onsets to drive
-     * 7-state MouthViseme lip sync, natural blinks, directional eye gaze, eyebrows, head nods, and hand poses.
+     * 100% Offline deterministic acoustic DSP analyzer (runs on JVM & Android without network or AI).
+     * Extracts frame RMS loudness, Zero-Crossing Rate (ZCR), low-vs-high band energy ratio,
+     * and syllable emphasis bursts to drive 7-state MouthViseme lip sync, natural blinks,
+     * directional eye gaze, eyebrows, head nods, and hand poses.
      */
     fun analyzePcmSamplesForAnimation(
         samples: ShortArray,
@@ -191,6 +86,8 @@ object VoiceToAnimationEngine {
         baseScale: Float,
         baseRotationDeg: Float,
         baseFlipped: Boolean,
+        expressiveMotion: Boolean = true,
+        languageTag: String = "hi-IN",
         variationSeed: Int = 0
     ): List<ActivityKeyframe> {
         if (samples.isEmpty() || sampleRate <= 0) {
@@ -212,23 +109,31 @@ object VoiceToAnimationEngine {
             )
         }
 
-        val frameMs = 85L
+        val frameMs = 80L
         val windowSamples = ((sampleRate * frameMs) / 1000L).toInt().coerceAtLeast(256)
         val totalFrames = max(1, samples.size / windowSamples)
 
         val rmsList = FloatArray(totalFrames)
         val zcrList = FloatArray(totalFrames)
+        val bassRatioList = FloatArray(totalFrames)
         var maxRms = 0.001f
+
+        // Simple 1st-order low-pass filter (~550Hz cutoff) to separate vowel formant warmth vs fricative crispness
+        val alphaLp = (2.0 * PI * 550.0 / sampleRate.toDouble()).coerceIn(0.02, 0.45)
 
         for (f in 0 until totalFrames) {
             val start = f * windowSamples
             val end = min(samples.size, start + windowSamples)
             var sumSq = 0.0
+            var lowSq = 0.0
+            var lp = 0.0
             var crossings = 0
             var prevSign = samples[start] >= 0
             for (i in start until end) {
                 val norm = samples[i] / 32768.0
                 sumSq += norm * norm
+                lp += alphaLp * (norm - lp)
+                lowSq += lp * lp
                 val sign = samples[i] >= 0
                 if (sign != prevSign) {
                     crossings++
@@ -238,8 +143,10 @@ object VoiceToAnimationEngine {
             val len = (end - start).coerceAtLeast(1)
             val rms = sqrt(sumSq / len).toFloat()
             val zcr = crossings.toFloat() / len.toFloat()
+            val bassRatio = if (sumSq > 1e-8) (lowSq / sumSq).toFloat().coerceIn(0f, 1f) else 0.5f
             rmsList[f] = rms
             zcrList[f] = zcr
+            bassRatioList[f] = bassRatio
             if (rms > maxRms) maxRms = rms
         }
 
@@ -251,78 +158,99 @@ object VoiceToAnimationEngine {
         var blinkCooldownUntil = -1f
         var prevEnergy = 0f
         var silenceAccumSec = 0f
+        var speechBurstAccum = 0f
         val frameDt = windowSamples.toFloat() / sampleRate.toFloat()
-        val seedPhase = variationSeed * 1.17f
+        val seedPhase = variationSeed * 1.37f
+        val langTempoMul = if (languageTag.startsWith("hi", true)) 1.08f else 0.96f
 
         for (f in 0 until totalFrames) {
             val localSec = f * frameDt
             val absSec = trackStartTimeSec + localSec
             val energy = (rmsList[f] * normScale).coerceIn(0f, 1f)
             val zcr = zcrList[f]
+            val bassRatio = bassRatioList[f]
             val deltaEnergy = energy - prevEnergy
             prevEnergy = energy
 
-            if (energy < silenceFloor) silenceAccumSec += frameDt else silenceAccumSec = 0f
+            if (energy < silenceFloor) {
+                silenceAccumSec += frameDt
+                speechBurstAccum = (speechBurstAccum - frameDt * 2f).coerceAtLeast(0f)
+            } else {
+                silenceAccumSec = 0f
+                speechBurstAccum += frameDt
+            }
             val isSpeaking = energy >= silenceFloor
 
+            // 7-state offline phoneme/viseme classification from RMS + ZCR + low-band energy ratio
             val viseme = when {
                 !isSpeaking -> MouthViseme.CLOSED
-                zcr > 0.24f && energy < 0.55f -> MouthViseme.FV_TEETH
-                zcr > 0.16f && energy >= 0.36f -> MouthViseme.E_SMILE
-                energy > 0.66f -> MouthViseme.WIDE_OPEN
-                zcr < 0.085f && energy > 0.30f -> MouthViseme.O_ROUND
-                energy > 0.22f -> MouthViseme.SMALL_OPEN
+                zcr > 0.23f && energy < 0.58f -> MouthViseme.FV_TEETH
+                zcr > 0.155f && bassRatio < 0.52f && energy >= 0.34f -> MouthViseme.E_SMILE
+                energy > 0.64f && bassRatio < 0.72f -> MouthViseme.WIDE_OPEN
+                bassRatio >= 0.64f && zcr < 0.10f && energy > 0.26f -> MouthViseme.O_ROUND
+                energy > 0.20f -> MouthViseme.SMALL_OPEN
                 else -> MouthViseme.CLOSED
             }
 
-            // Natural blink schedule (~2.9s + emphasis pause blinks)
-            val interval = 2.75f + 0.55f * abs(sin(localSec * 0.4f + seedPhase))
-            val emphasisEndBlink = deltaEnergy < -0.22f && localSec > blinkCooldownUntil
+            // Natural blink schedule (~2.7s periodic + phrase-ending pause blinks)
+            val interval = 2.65f + 0.55f * abs(sin(localSec * 0.42f + seedPhase))
+            val emphasisEndBlink = deltaEnergy < -0.21f && localSec > blinkCooldownUntil
             val eyeBlink = if ((localSec - lastBlinkTime >= interval) || emphasisEndBlink) {
                 lastBlinkTime = localSec
-                blinkCooldownUntil = localSec + 1.1f
+                blinkCooldownUntil = localSec + 1.05f
                 1.0f
             } else {
                 0f
             }
 
-            // Smooth conversational eye gaze & eyebrow/head animation
-            val eyeGazeX = (sin(localSec * 1.15f + seedPhase) * 0.34f + cos(localSec * 0.45f) * 0.16f).coerceIn(-0.75f, 0.75f)
-            val eyeGazeY = (cos(localSec * 0.90f + seedPhase * 0.5f) * 0.18f).coerceIn(-0.45f, 0.45f)
-            val emphasisBurst = max(0f, deltaEnergy) > 0.16f || energy > 0.68f
+            // Smooth conversational eye gaze, eyebrow arcs, head tilt, and gestures (100% offline)
+            val motionFactor = if (expressiveMotion) 1.0f else 0.35f
+            val eyeGazeX = ((sin(localSec * 1.15f * langTempoMul + seedPhase) * 0.36f +
+                cos(localSec * 0.48f + seedPhase * 0.5f) * 0.18f) * motionFactor).coerceIn(-0.78f, 0.78f)
+            val eyeGazeY = ((cos(localSec * 0.88f + seedPhase * 0.6f) * 0.20f) * motionFactor).coerceIn(-0.48f, 0.48f)
+
+            val emphasisBurst = max(0f, deltaEnergy) > 0.15f || energy > 0.66f
             val eyebrowRaise = when {
-                emphasisBurst -> (0.28f + energy * 0.48f).coerceIn(0f, 0.85f)
-                isSpeaking -> (0.08f + energy * 0.20f).coerceIn(0f, 0.45f)
+                !expressiveMotion -> if (isSpeaking) 0.08f else 0f
+                emphasisBurst -> (0.28f + energy * 0.48f).coerceIn(0f, 0.88f)
+                isSpeaking -> (0.10f + energy * 0.22f).coerceIn(0f, 0.48f)
                 else -> 0f
             }
             val eyebrowTilt = when {
-                energy > 0.78f -> -4.5f
-                emphasisBurst -> 5.0f
-                else -> sin(localSec * 1.8f + seedPhase) * 2.5f
+                !expressiveMotion -> 0f
+                energy > 0.80f && zcr < 0.12f -> -5.5f
+                emphasisBurst -> 5.5f
+                else -> sin(localSec * 1.9f + seedPhase) * 3.0f
             }
-            val headTilt = if (isSpeaking) {
-                (sin(localSec * 3.8f + seedPhase) * (2.5f + energy * 5.0f)).coerceIn(-9f, 9f)
-            } else {
-                sin(localSec * 1.4f + seedPhase) * 1.2f
+            val headTilt = when {
+                !expressiveMotion -> 0f
+                isSpeaking -> (sin(localSec * 3.6f * langTempoMul + seedPhase) * (2.4f + energy * 5.4f)).coerceIn(-10f, 10f)
+                else -> sin(localSec * 1.35f + seedPhase) * 1.2f
             }
 
             val pose = when {
-                silenceAccumSec > 0.48f -> CharacterPose.STANDING
+                silenceAccumSec > 0.46f -> CharacterPose.STANDING
+                expressiveMotion && energy > 0.86f && bassRatio > 0.75f && speechBurstAccum > 0.5f -> CharacterPose.ANGRY_POSE
                 isSpeaking -> CharacterPose.TALK
                 else -> CharacterPose.TALK
             }
 
-            val handCycle = ((localSec * 0.9f + variationSeed * 0.7f).toInt()) % 4
+            val handCycle = ((localSec * 1.05f + variationSeed * 0.8f).toInt()) % 4
             val handPose = when {
-                silenceAccumSec > 0.48f -> ChromaHandPose.NEUTRAL
-                energy > 0.70f -> if (handCycle % 2 == 0) ChromaHandPose.RAISED else ChromaHandPose.POINT
-                energy > 0.35f -> ChromaHandPose.OPEN_PALM
+                silenceAccumSec > 0.46f || !expressiveMotion -> ChromaHandPose.NEUTRAL
+                energy > 0.68f -> when (handCycle) {
+                    0 -> ChromaHandPose.RAISED
+                    1 -> ChromaHandPose.POINT
+                    else -> ChromaHandPose.OPEN_PALM
+                }
+                energy > 0.32f -> if (handCycle == 2) ChromaHandPose.POINT else ChromaHandPose.OPEN_PALM
                 else -> ChromaHandPose.NEUTRAL
             }
 
             val emotion = when {
-                energy > 0.82f && zcr > 0.20f -> CharacterEmotion.SURPRISED
-                energy > 0.55f -> CharacterEmotion.HAPPY
+                energy > 0.82f && zcr > 0.19f -> CharacterEmotion.SURPRISED
+                energy > 0.84f && bassRatio > 0.76f -> CharacterEmotion.ANGRY
+                energy > 0.52f -> CharacterEmotion.HAPPY
                 else -> CharacterEmotion.NORMAL
             }
 
@@ -376,139 +304,6 @@ object VoiceToAnimationEngine {
         )
         return keyframes
     }
-
-    private fun mergeAiBeatsWithDsp(
-        dspKeyframes: List<ActivityKeyframe>,
-        trackStartTimeSec: Float,
-        overallEmotion: CharacterEmotion,
-        beats: List<AiChoreographyBeat>
-    ): List<ActivityKeyframe> {
-        if (beats.isEmpty()) {
-            return dspKeyframes.mapIndexed { idx, kf ->
-                if (idx == dspKeyframes.lastIndex) kf
-                else kf.copy(emotion = overallEmotion)
-            }
-        }
-        return dspKeyframes.mapIndexed { idx, kf ->
-            if (idx == dspKeyframes.lastIndex) return@mapIndexed kf
-            val relSec = (kf.timeSec - trackStartTimeSec).coerceAtLeast(0f)
-            val beat = beats.firstOrNull { relSec in it.startSec..it.endSec }
-            if (beat == null) {
-                kf.copy(emotion = overallEmotion)
-            } else {
-                kf.copy(
-                    emotion = beat.emotion,
-                    eyebrowRaise = ((kf.eyebrowRaise + beat.eyebrowRaise) * 0.6f).coerceIn(-0.4f, 1.0f),
-                    eyebrowTiltDeg = ((kf.eyebrowTiltDeg + beat.eyebrowTiltDeg) * 0.65f).coerceIn(-25f, 25f),
-                    headTiltDeg = (kf.headTiltDeg * 0.45f + beat.headTiltDeg * 0.55f).coerceIn(-14f, 14f),
-                    eyeGazeX = beat.eyeGazeX.coerceIn(-0.85f, 0.85f),
-                    eyeGazeY = beat.eyeGazeY.coerceIn(-0.55f, 0.55f),
-                    pose = if (kf.isSpeaking) beat.pose else CharacterPose.STANDING,
-                    handPose = if (kf.isSpeaking) beat.handPose else ChromaHandPose.NEUTRAL
-                )
-            }
-        }
-    }
-
-    private suspend fun requestFirebaseAiChoreography(
-        audioFilePath: String,
-        durationSec: Float,
-        languageTag: String,
-        transcriptHint: String,
-        variationSeed: Int
-    ): Pair<CharacterEmotion, List<AiChoreographyBeat>> {
-        val file = File(audioFilePath)
-        val audioBytes = if (file.exists() && file.length() in 1L..(12L * 1024L * 1024L)) {
-            file.readBytes()
-        } else null
-        val mimeType = when {
-            audioFilePath.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
-            audioFilePath.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
-            audioFilePath.endsWith(".ogg", ignoreCase = true) -> "audio/ogg"
-            else -> "audio/wav"
-        }
-
-        val promptText = buildString {
-            appendLine("You are an animation director for a 2D cartoon studio supporting Hindi (Devanagari/Hinglish) and English speech.")
-            appendLine("Analyze this speech clip of duration ${String.format("%.1f", durationSec)} seconds (language: $languageTag, variation seed: $variationSeed).")
-            if (transcriptHint.isNotBlank()) {
-                appendLine("Transcript/context hint: \"$transcriptHint\"")
-            }
-            appendLine("Produce expressive facial & body animation beats covering 0s to ${String.format("%.1f", durationSec)}s.")
-            appendLine("Vary eye gaze subtly, lift eyebrows on questions/emphasis, nod head naturally, and pick fitting hand gestures (NEUTRAL, POINT, OPEN_PALM, RAISED).")
-            appendLine("If variation seed > 0, produce a fresh distinct interpretation of gestures & gaze.")
-        }
-
-        val primaryModel = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = choreographySchema
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
-            }
-        )
-        val fallbackModel = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = choreographySchema
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
-            }
-        )
-
-        val requestContent = content {
-            if (audioBytes != null) {
-                inlineData(audioBytes, mimeType)
-            }
-            text(promptText)
-        }
-
-        val response = runCatching { primaryModel.generateContent(requestContent) }
-            .recoverCatching { fallbackModel.generateContent(requestContent) }
-            .getOrThrow()
-
-        val rawJson = response.text?.trim()?.ifBlank { null }
-            ?: throw IllegalStateException("Empty AI response")
-
-        return parseAiChoreographyJson(rawJson)
-    }
-
-    fun parseAiChoreographyJson(rawJson: String): Pair<CharacterEmotion, List<AiChoreographyBeat>> {
-        val dto = choreographyAdapter.fromJson(rawJson) ?: return CharacterEmotion.NORMAL to emptyList()
-        val overallEmotion = parseEmotion(dto.overallEmotion)
-        val beats = dto.beats.map { obj ->
-            val s = obj.startSec
-            val e = obj.endSec.coerceAtLeast(s + 0.1f)
-            AiChoreographyBeat(
-                startSec = s,
-                endSec = e,
-                emotion = parseEmotion(obj.emotion.ifBlank { overallEmotion.name }),
-                eyebrowRaise = obj.eyebrowRaise.coerceIn(-0.4f, 1.0f),
-                eyebrowTiltDeg = obj.eyebrowTiltDeg.coerceIn(-25f, 25f),
-                headTiltDeg = obj.headTiltDeg.coerceIn(-15f, 15f),
-                eyeGazeX = obj.eyeGazeX.coerceIn(-0.9f, 0.9f),
-                eyeGazeY = obj.eyeGazeY.coerceIn(-0.6f, 0.6f),
-                pose = parsePose(obj.pose),
-                handPose = parseHandPose(obj.handPose)
-            )
-        }
-        return overallEmotion to beats
-    }
-
-    private fun parseEmotion(raw: String): CharacterEmotion =
-        CharacterEmotion.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
-            ?: CharacterEmotion.NORMAL
-
-    private fun parsePose(raw: String): CharacterPose = when (raw.trim().uppercase()) {
-        "STANDING", "IDLE" -> CharacterPose.STANDING
-        "ANGRY", "ANGRY_POSE" -> CharacterPose.ANGRY_POSE
-        "DANCE" -> CharacterPose.DANCE
-        else -> CharacterPose.TALK
-    }
-
-    private fun parseHandPose(raw: String): ChromaHandPose =
-        ChromaHandPose.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
-            ?: ChromaHandPose.OPEN_PALM
 
     fun readAudioAsMonoPcm(filePath: String): Pair<ShortArray, Int> {
         val f = File(filePath)
@@ -576,7 +371,7 @@ object VoiceToAnimationEngine {
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
-        val maxSamples = sampleRate * 120 // cap analysis at 120s for safety
+        val maxSamples = sampleRate * 120
 
         while (!outputDone && collected.size < maxSamples) {
             if (!inputDone) {

@@ -16,15 +16,14 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.example.data.local.BuiltInCatalog
 import com.example.model.BackgroundMode
+import com.example.model.ChromaKeyConfig
 import com.example.model.PropLayer
 import com.example.model.PropSourceType
 import com.example.model.SceneKeyframe
-import com.example.model.ShapeLayer
+import com.example.model.TextBubbleStyle
 import com.example.model.TextOverlayItem
 import com.example.model.TextTrackType
-import com.example.model.VectorShapeKind
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -63,7 +62,8 @@ object VectorSceneRenderer {
         chromaKeyEnabled: Boolean,
         activeScene: SceneKeyframe?,
         timeSec: Float,
-        fallbackBgPreset: com.example.model.StageBgPreset = com.example.model.StageBgPreset.DARK_VOID
+        fallbackBgPreset: com.example.model.StageBgPreset = com.example.model.StageBgPreset.DARK_VOID,
+        parallaxShiftNorm: Float = 0f
     ) {
         if (chromaKeyEnabled || activeScene?.backgroundMode == BackgroundMode.CHROMA_GREEN) {
             canvas.drawColor(Color.parseColor("#00FF00"))
@@ -95,15 +95,22 @@ object VectorSceneRenderer {
         if (activeScene.backgroundMode == BackgroundMode.IMAGE_FILE && !activeScene.imagePath.isNullOrBlank()) {
             val bmp = loadCachedBitmap(activeScene.imagePath)
             if (bmp != null) {
+                val pShiftPx = parallaxShiftNorm * width * activeScene.parallaxFactor
+                canvas.save()
+                if (activeScene.parallaxFactor > 0.01f) {
+                    canvas.scale(1.06f, 1.06f, width / 2f, height / 2f)
+                    canvas.translate(pShiftPx.coerceIn(-width * 0.05f, width * 0.05f), 0f)
+                }
                 drawCenterCropBitmap(canvas, bmp, width, height)
+                canvas.restore()
                 return
             }
         }
 
         val scene = BuiltInCatalog.findScene(activeScene.vectorSceneId)
         val horizonY = height * 0.62f
+        val pBasePx = (parallaxShiftNorm + sin(timeSec * 0.35f) * 0.03f) * width * activeScene.parallaxFactor
 
-        // Sky gradient
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             0f, 0f, 0f, horizonY,
@@ -113,13 +120,16 @@ object VectorSceneRenderer {
         canvas.drawRect(0f, 0f, width, horizonY + 10f, paint)
         paint.shader = null
 
-        // Celestial / Atmospheric layer
+        canvas.save()
+        canvas.translate(pBasePx * 0.25f, 0f)
         drawAtmosphericElements(canvas, width, height, horizonY, scene.id, scene.accentHex.toInt(), timeSec)
+        canvas.restore()
 
-        // Midground vector silhouettes specific to scene category
+        canvas.save()
+        canvas.translate(pBasePx * 0.55f, 0f)
         drawSceneArchitecture(canvas, width, height, horizonY, scene.id, scene.accentHex.toInt())
+        canvas.restore()
 
-        // Ground gradient
         paint.shader = LinearGradient(
             0f, horizonY, 0f, height,
             scene.groundTopHex.toInt(), scene.groundBottomHex.toInt(),
@@ -128,8 +138,10 @@ object VectorSceneRenderer {
         canvas.drawRect(0f, horizonY, width, height, paint)
         paint.shader = null
 
-        // Ground perspective lines / path
+        canvas.save()
+        canvas.translate(pBasePx * 0.85f, 0f)
         drawGroundDetails(canvas, width, height, horizonY, scene.id, scene.accentHex.toInt())
+        canvas.restore()
     }
 
     private fun drawAtmosphericElements(
@@ -143,7 +155,6 @@ object VectorSceneRenderer {
     ) {
         val isNight = sceneId == "haunted_haveli" || sceneId == "cosmic_space" || sceneId == "newsroom_studio"
         if (isNight) {
-            // Stars
             paint.color = Color.argb(190, 255, 255, 255)
             for (i in 0..24) {
                 val sx = ((i * 197 + 43) % 100) / 100f * w
@@ -151,17 +162,14 @@ object VectorSceneRenderer {
                 val twinkle = 1.5f + sin(timeSec * 3f + i) * 1.2f
                 canvas.drawCircle(sx, sy, twinkle.coerceAtLeast(0.8f), paint)
             }
-            // Moon / Planet
             paint.color = if (sceneId == "cosmic_space") Color.parseColor("#FF6B4A") else Color.parseColor("#EAECEF")
             canvas.drawCircle(w * 0.78f, horizonY * 0.28f, minOf(w, h) * 0.08f, paint)
         } else if (sceneId != "hospital_ot" && sceneId != "cozy_living_room" && sceneId != "kitchen_studio" && sceneId != "courtroom") {
-            // Sun glow
             paint.color = Color.argb(70, Color.red(accent), Color.green(accent), Color.blue(accent))
             canvas.drawCircle(w * 0.75f, horizonY * 0.35f, minOf(w, h) * 0.14f, paint)
             paint.color = accent
             canvas.drawCircle(w * 0.75f, horizonY * 0.35f, minOf(w, h) * 0.075f, paint)
 
-            // Drifting vector clouds
             val drift = (timeSec * 14f) % (w + 260f) - 130f
             paint.color = Color.argb(140, 255, 255, 255)
             drawCloud(canvas, drift, horizonY * 0.22f, minOf(w, h) * 0.09f)
@@ -173,7 +181,7 @@ object VectorSceneRenderer {
         canvas.drawCircle(cx, cy, r * 0.7f, paint)
         canvas.drawCircle(cx - r * 0.65f, cy + r * 0.15f, r * 0.52f, paint)
         canvas.drawCircle(cx + r * 0.65f, cy + r * 0.15f, r * 0.55f, paint)
-        canvas.drawRoundRect(RectF(cx - r * 1.15f, cy, cx + r * 1.15f, cy + r * 0.65f), r * 0.3f, r * 0.3f, paint)
+        canvas.drawRoundRect(RectF(cx - r * 1.15f, cy, cx + r * 1.15f, cy + r.times(0.65f)), r * 0.3f, r * 0.3f, paint)
     }
 
     private fun drawSceneArchitecture(
@@ -186,17 +194,15 @@ object VectorSceneRenderer {
     ) {
         when (sceneId) {
             "village_dawn", "mustard_farm", "ancient_gurukul" -> {
-                // Distant hills
                 paint.color = Color.argb(160, 42, 74, 48)
                 val hills = Path().apply {
-                    moveTo(0f, horizonY)
+                    moveTo(-w * 0.1f, horizonY)
                     quadTo(w * 0.25f, horizonY - h * 0.12f, w * 0.52f, horizonY)
-                    quadTo(w * 0.78f, horizonY - h * 0.14f, w, horizonY)
+                    quadTo(w * 0.78f, horizonY - h * 0.14f, w * 1.1f, horizonY)
                     close()
                 }
                 canvas.drawPath(hills, paint)
 
-                // Village hut silhouette
                 val hutX = w * 0.16f
                 val hutW = minOf(w, h) * 0.22f
                 paint.color = Color.parseColor("#E6CCB2")
@@ -209,7 +215,6 @@ object VectorSceneRenderer {
                     close()
                 }
                 canvas.drawPath(roof, paint)
-                // Tree
                 val tx = w * 0.84f
                 paint.color = Color.parseColor("#5C4033")
                 canvas.drawRect(tx - hutW * 0.08f, horizonY - hutW * 0.7f, tx + hutW * 0.08f, horizonY, paint)
@@ -217,14 +222,13 @@ object VectorSceneRenderer {
                 canvas.drawCircle(tx, horizonY - hutW * 0.85f, hutW * 0.35f, paint)
             }
             "royal_darbar", "temple_courtyard", "courtroom" -> {
-                // Ornate pillars & arches
                 paint.color = Color.argb(200, 120, 60, 30)
                 val pillarW = w * 0.055f
                 for (px in listOf(w * 0.08f, w * 0.28f, w * 0.72f - pillarW, w * 0.92f - pillarW)) {
                     canvas.drawRect(px, h * 0.12f, px + pillarW, horizonY, paint)
                 }
                 paint.color = accent
-                canvas.drawRect(0f, h * 0.10f, w, h * 0.13f, paint)
+                canvas.drawRect(-w * 0.1f, h * 0.10f, w * 1.1f, h * 0.13f, paint)
             }
             "himalaya_ashram", "misty_forest", "battleground" -> {
                 paint.color = Color.argb(200, 220, 230, 240)
@@ -249,7 +253,6 @@ object VectorSceneRenderer {
                 }
             }
             "isro_launchpad" -> {
-                // Launch tower & rocket silhouette
                 val rx = w * 0.78f
                 paint.color = Color.parseColor("#6C757D")
                 canvas.drawRect(rx - w * 0.08f, horizonY - h * 0.34f, rx - w * 0.04f, horizonY, paint)
@@ -259,13 +262,10 @@ object VectorSceneRenderer {
                 canvas.drawCircle(rx + w * 0.025f, horizonY - h * 0.30f, w * 0.025f, paint)
             }
             "newsroom_studio", "hospital_ot", "cozy_living_room", "kitchen_studio" -> {
-                // Studio wall panel & screen
                 paint.color = Color.argb(160, 255, 255, 255)
                 canvas.drawRoundRect(
                     RectF(w * 0.15f, h * 0.16f, w * 0.85f, horizonY - h * 0.05f),
-                    18f,
-                    18f,
-                    paint
+                    18f, 18f, paint
                 )
                 paint.color = accent
                 canvas.drawRect(w * 0.15f, h * 0.16f, w * 0.85f, h * 0.18f, paint)
@@ -304,7 +304,7 @@ object VectorSceneRenderer {
             canvas.drawOval(RectF(w * 0.2f, horizonY + h * 0.06f, w * 0.8f, h * 0.92f), paint)
         }
         paint.color = Color.argb(40, Color.red(accent), Color.green(accent), Color.blue(accent))
-        canvas.drawRect(0f, horizonY, w, horizonY + 4f, paint)
+        canvas.drawRect(-w * 0.1f, horizonY, w * 1.1f, horizonY + 4f, paint)
     }
 
     fun renderPropLayer(
@@ -314,10 +314,12 @@ object VectorSceneRenderer {
         stageHeight: Float,
         timeSec: Float,
         isSelected: Boolean = false,
-        animTimeSec: Float = timeSec
+        animTimeSec: Float = timeSec,
+        overrideEval: EvaluatedTransform? = null,
+        chromaKeyConfig: ChromaKeyConfig = ChromaKeyConfig()
     ) {
         if (timeSec < prop.startTimeSec || timeSec > prop.endTimeSec) return
-        val eval = ChromaToonsSpriteRig.evaluateActivity(
+        val eval = overrideEval ?: ChromaToonsSpriteRig.evaluateActivity(
             startTimeSec = prop.startTimeSec,
             endTimeSec = prop.endTimeSec,
             startX = prop.startX,
@@ -332,7 +334,8 @@ object VectorSceneRenderer {
             smoothMotion = prop.smoothMotion,
             keyframes = prop.activityKeyframes,
             timeSec = timeSec,
-            baseRotationDeg = prop.rotationDeg
+            baseRotationDeg = prop.rotationDeg,
+            baseFlippedVertical = prop.flippedVertical
         )
 
         val animState = VideoFrameExtractor.evaluateAnimation(prop.animation, animTimeSec - prop.startTimeSec)
@@ -346,7 +349,9 @@ object VectorSceneRenderer {
         canvas.save()
         canvas.translate(x, y)
         canvas.rotate(eval.rotationDeg)
-        if (eval.flipped) canvas.scale(-1f, 1f)
+        val sx = if (eval.flipped) -1f else 1f
+        val sy = if (eval.flippedVertical) -1f else 1f
+        canvas.scale(sx, sy)
 
         when (prop.sourceType) {
             PropSourceType.BUILT_IN_VECTOR_EMOJI -> {
@@ -356,8 +361,11 @@ object VectorSceneRenderer {
                 val baselineOffset = -(fm.ascent + fm.descent) / 2f
                 canvas.drawText(prop.glyphOrPath, 0f, baselineOffset, textPaint)
             }
-            PropSourceType.LOCAL_IMAGE_FILE, PropSourceType.ONLINE_CACHED_IMAGE -> {
-                val bmp = loadCachedBitmap(prop.glyphOrPath)
+            PropSourceType.LOCAL_IMAGE_FILE -> {
+                val rawBmp = loadCachedBitmap(prop.glyphOrPath)
+                val bmp = if (rawBmp != null && chromaKeyConfig.enabled) {
+                    VideoFrameExtractor.applyChromaKeyCached(rawBmp, chromaKeyConfig)
+                } else rawBmp
                 if (bmp != null) {
                     val cl = prop.cropLeft.coerceIn(0f, 0.85f)
                     val ct = prop.cropTop.coerceIn(0f, 0.85f)
@@ -369,8 +377,8 @@ object VectorSceneRenderer {
                         (cr * bmp.width).toInt().coerceIn(1, bmp.width),
                         (cb * bmp.height).toInt().coerceIn(1, bmp.height)
                     )
-                    val srcW = (srcRect.width()).coerceAtLeast(1).toFloat()
-                    val srcH = (srcRect.height()).coerceAtLeast(1).toFloat()
+                    val srcW = srcRect.width().coerceAtLeast(1).toFloat()
+                    val srcH = srcRect.height().coerceAtLeast(1).toFloat()
                     val aspect = srcW / srcH
                     val drawW = baseSize * 1.45f * aspect.coerceIn(0.25f, 4.0f)
                     val drawH = baseSize * 1.45f
@@ -411,9 +419,19 @@ object VectorSceneRenderer {
         stageHeight: Float,
         timeSec: Float,
         isSelected: Boolean = false,
-        animTimeSec: Float = timeSec
+        animTimeSec: Float = timeSec,
+        attachedHeadNorm: Pair<Float, Float>? = null
     ) {
         if (timeSec < overlay.startTimeSec || timeSec > overlay.endTimeSec || overlay.text.isBlank()) return
+
+        val displayText = if (overlay.typewriterReveal) {
+            val clipDur = (overlay.endTimeSec - overlay.startTimeSec).coerceAtLeast(0.4f)
+            val progress = ((timeSec - overlay.startTimeSec) / (clipDur * 0.75f)).coerceIn(0f, 1f)
+            val charCount = (overlay.text.length * progress).toInt().coerceIn(1, overlay.text.length)
+            overlay.text.substring(0, charCount)
+        } else {
+            overlay.text
+        }
 
         val animState = VideoFrameExtractor.evaluateAnimation(overlay.animation, animTimeSec - overlay.startTimeSec)
         val scaleFactor = minOf(stageWidth, stageHeight) / 420f
@@ -435,18 +453,23 @@ object VectorSceneRenderer {
         }
         textPaint.textAlign = Paint.Align.LEFT
 
-        val maxTextW = (stageWidth * 0.86f).toInt().coerceAtLeast(100)
+        val maxWLimit = if (overlay.bubbleStyle != TextBubbleStyle.NONE) stageWidth * 0.62f else stageWidth * 0.86f
+        val maxTextW = maxWLimit.toInt().coerceAtLeast(90)
         @Suppress("DEPRECATION")
         val layout = StaticLayout.Builder.obtain(
-            overlay.text, 0, overlay.text.length, textPaint, maxTextW
+            displayText, 0, displayText.length, textPaint, maxTextW
         )
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
             .build()
 
-        val padX = 24f * scaleFactor * 0.5f
-        val padY = 14f * scaleFactor * 0.5f
-        val boxW = maxTextW + padX * 2f
+        val textActualW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: maxTextW.toFloat()
+        val bubbleW = if (overlay.bubbleStyle != TextBubbleStyle.NONE) {
+            (textActualW + 28f * scaleFactor).coerceIn(110f * scaleFactor * 0.5f, maxTextW + 28f * scaleFactor)
+        } else {
+            maxTextW + 24f * scaleFactor * 0.5f
+        }
+        val padY = 14f * scaleFactor * 0.55f
         val boxH = layout.height + padY * 2f
 
         val defaultYNorm = when (overlay.trackType) {
@@ -455,28 +478,73 @@ object VectorSceneRenderer {
             TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
             TextTrackType.BOTTOM_WATERMARK -> 0.92f
         }
-        val cx = ((overlay.posX ?: 0.5f) + animState.offsetXNorm) * stageWidth
-        val cy = ((overlay.posY ?: defaultYNorm) + animState.offsetYNorm) * stageHeight
+        val cx = if (attachedHeadNorm != null) {
+            (attachedHeadNorm.first + overlay.attachOffsetX + animState.offsetXNorm) * stageWidth
+        } else {
+            ((overlay.posX ?: 0.5f) + animState.offsetXNorm) * stageWidth
+        }
+        val cy = if (attachedHeadNorm != null) {
+            (attachedHeadNorm.second + overlay.attachOffsetY + animState.offsetYNorm) * stageHeight
+        } else {
+            ((overlay.posY ?: defaultYNorm) + animState.offsetYNorm) * stageHeight
+        }
 
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(overlay.rotationDeg)
 
-        if (overlay.hasBackground) {
-            paint.style = Paint.Style.FILL
-            val bg = overlay.bgColorHex.toInt()
-            paint.color = Color.argb(
-                (Color.alpha(bg) * alphaVal / 255).coerceIn(0, 255),
-                Color.red(bg),
-                Color.green(bg),
-                Color.blue(bg)
-            )
-            canvas.drawRoundRect(
-                RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f),
-                14f * scaleFactor * 0.5f,
-                14f * scaleFactor * 0.5f,
-                paint
-            )
+        val bg = overlay.bgColorHex.toInt()
+        val bgAlphaColor = Color.argb(
+            (Color.alpha(bg) * alphaVal / 255).coerceIn(0, 255),
+            Color.red(bg),
+            Color.green(bg),
+            Color.blue(bg)
+        )
+        val rect = RectF(-bubbleW / 2f, -boxH / 2f, bubbleW / 2f, boxH / 2f)
+
+        when (overlay.bubbleStyle) {
+            TextBubbleStyle.NONE -> {
+                if (overlay.hasBackground) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = bgAlphaColor
+                    canvas.drawRoundRect(rect, 14f * scaleFactor * 0.5f, 14f * scaleFactor * 0.5f, paint)
+                }
+            }
+            TextBubbleStyle.SPEECH_BUBBLE -> {
+                paint.style = Paint.Style.FILL
+                paint.color = bgAlphaColor
+                val cornerR = 16f * scaleFactor * 0.6f
+                canvas.drawRoundRect(rect, cornerR, cornerR, paint)
+                val tail = Path().apply {
+                    moveTo(-10f * scaleFactor * 0.5f, rect.bottom - 2f)
+                    lineTo(0f, rect.bottom + 18f * scaleFactor * 0.55f)
+                    lineTo(12f * scaleFactor * 0.5f, rect.bottom - 2f)
+                    close()
+                }
+                canvas.drawPath(tail, paint)
+                strokePaint.color = Color.argb(alphaVal, 30, 36, 54)
+                strokePaint.strokeWidth = 2.2f * scaleFactor * 0.5f
+                canvas.drawRoundRect(rect, cornerR, cornerR, strokePaint)
+            }
+            TextBubbleStyle.THOUGHT_BUBBLE -> {
+                paint.style = Paint.Style.FILL
+                paint.color = bgAlphaColor
+                canvas.drawRoundRect(rect, boxH * 0.45f, boxH * 0.45f, paint)
+                canvas.drawCircle(0f, rect.bottom + 10f * scaleFactor * 0.5f, 5.5f * scaleFactor * 0.55f, paint)
+                canvas.drawCircle(-6f * scaleFactor * 0.5f, rect.bottom + 20f * scaleFactor * 0.5f, 3.2f * scaleFactor * 0.55f, paint)
+                strokePaint.color = Color.argb(alphaVal, 60, 75, 110)
+                strokePaint.strokeWidth = 1.8f * scaleFactor * 0.5f
+                canvas.drawRoundRect(rect, boxH * 0.45f, boxH * 0.45f, strokePaint)
+            }
+            TextBubbleStyle.SHOUT_BURST -> {
+                paint.style = Paint.Style.FILL
+                paint.color = bgAlphaColor
+                val burst = buildShoutBurstPath(bubbleW * 0.62f, boxH * 0.68f, 14)
+                canvas.drawPath(burst, paint)
+                strokePaint.color = Color.argb(alphaVal, 255, 214, 10)
+                strokePaint.strokeWidth = 2.6f * scaleFactor * 0.5f
+                canvas.drawPath(burst, strokePaint)
+            }
         }
 
         canvas.save()
@@ -488,9 +556,23 @@ object VectorSceneRenderer {
             val strokeScale = (minOf(stageWidth, stageHeight) / 1080f).coerceAtLeast(1f)
             strokePaint.color = Color.parseColor("#00E5FF")
             strokePaint.strokeWidth = 2.5f * strokeScale
-            canvas.drawRoundRect(RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f), 8f, 8f, strokePaint)
+            canvas.drawRoundRect(rect, 8f, 8f, strokePaint)
         }
         canvas.restore()
+    }
+
+    private fun buildShoutBurstPath(rx: Float, ry: Float, spikes: Int): Path {
+        val path = Path()
+        val total = spikes * 2
+        for (i in 0 until total) {
+            val a = i * PI / spikes
+            val mul = if (i % 2 == 0) 1.18f else 0.84f
+            val px = (cos(a) * rx * mul).toFloat()
+            val py = (sin(a) * ry * mul).toFloat()
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        path.close()
+        return path
     }
 
     private fun drawCenterCropBitmap(canvas: Canvas, bmp: Bitmap, dstW: Float, dstH: Float) {

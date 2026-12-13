@@ -5,6 +5,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -45,12 +46,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,7 +87,7 @@ internal fun TrackHeaderPill(
 ) {
     Surface(
         color = Color(0xFF212434),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .width(104.dp)
             .fillMaxHeight()
@@ -98,32 +102,32 @@ internal fun TrackHeaderPill(
             IconButton(
                 onClick = onToggleVisibility,
                 modifier = Modifier
-                    .size(23.dp)
+                    .size(21.dp)
                     .testTag("${testTagPrefix}_vis")
             ) {
                 Icon(
                     imageVector = if (isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                     contentDescription = "Toggle Visibility",
                     tint = if (isVisible) Color.White else TextMuted,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
             IconButton(
                 onClick = onToggleLock,
                 modifier = Modifier
-                    .size(23.dp)
+                    .size(21.dp)
                     .testTag("${testTagPrefix}_lock")
             ) {
                 Icon(
                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = if (isLocked) "Unlock Layer" else "Lock Layer",
                     tint = if (isLocked) AmberTertiary else TextMuted,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.dp)
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(21.dp)
+                    .size(19.dp)
                     .clip(CircleShape)
                     .background(badgeColor.copy(alpha = 0.92f))
                     .clickable(onClick = onBadgeClick),
@@ -133,13 +137,13 @@ internal fun TrackHeaderPill(
                     imageVector = icon,
                     contentDescription = null,
                     tint = Color(0xFF0E121B),
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(11.dp)
                 )
             }
             if (onAddClick != null) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF2E3552))
                         .clickable(onClick = onAddClick)
@@ -150,7 +154,7 @@ internal fun TrackHeaderPill(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Add to Layer",
                         tint = badgeColor,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(12.dp)
                     )
                 }
             }
@@ -185,6 +189,7 @@ internal fun DraggableClipSpan(
 ) {
     val dur = projectDuration.coerceAtLeast(1f)
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val trackWidthPx = with(density) { maxTrackWidth.toPx().coerceAtLeast(60f) }
 
     val curStart by rememberUpdatedState(startSec)
@@ -204,19 +209,19 @@ internal fun DraggableClipSpan(
     val startFrac = (startSec / dur).coerceIn(0f, 0.99f)
     val endFrac = (endSec / dur).coerceIn(startFrac + 0.008f, 1.0f)
     val barLeft = maxTrackWidth * startFrac
-    val barWidth = (maxTrackWidth * (endFrac - startFrac)).coerceAtLeast(40.dp)
+    val barWidth = (maxTrackWidth * (endFrac - startFrac)).coerceAtLeast(36.dp)
 
     Box(
         modifier = Modifier
             .offset(x = barLeft)
             .width(barWidth)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(brush)
             .border(
-                width = if (isSelected) 2.2.dp else 1.dp,
+                width = if (isSelected) 2.dp else 1.dp,
                 color = if (isSelected) Color.White else borderColor,
-                shape = RoundedCornerShape(7.dp)
+                shape = RoundedCornerShape(6.dp)
             )
             .pointerInput(clipId) {
                 detectTapGestures(
@@ -224,27 +229,28 @@ internal fun DraggableClipSpan(
                     onDoubleTap = {
                         curOnSelect()
                         curOnDoubleTap()
-                    },
-                    onLongPress = {
-                        curOnSelect()
-                        curOnLongPress()
                     }
                 )
             }
             .pointerInput(clipId) {
                 var dragStartSec = 0f
                 var cumDx = 0f
-                detectHorizontalDragGestures(
+                detectDragGesturesAfterLongPress(
                     onDragStart = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         curOnSelect()
-                        curOnDragStart(clipId)
-                        dragStartSec = curStart
-                        cumDx = 0f
+                        if (curLocked) {
+                            curOnLongPress()
+                        } else {
+                            curOnDragStart(clipId)
+                            dragStartSec = curStart
+                            cumDx = 0f
+                        }
                     },
-                    onHorizontalDrag = { change, dragAmount ->
+                    onDrag = { change, dragAmount ->
                         change.consume()
                         if (!curLocked) {
-                            cumDx += dragAmount
+                            cumDx += dragAmount.x
                             val deltaSec = (cumDx / curTrackWidthPx) * curDur
                             curOnMoveClip(clipId, (dragStartSec + deltaSec).coerceAtLeast(0f), curTrackWidthPx)
                         }
@@ -306,28 +312,28 @@ internal fun DraggableClipSpan(
             }
         }
 
-        // Keyframe dots
+        // Keyframe diamonds
         keyframeTimes.forEach { kt ->
             val rel = ((kt - startSec) / (endSec - startSec).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
-                    .offset(x = (barWidth - 10.dp) * rel)
+                    .offset(x = ((barWidth - 10.dp) * rel).coerceAtLeast(4.dp))
                     .align(Alignment.BottomStart)
                     .padding(bottom = 2.dp)
                     .size(6.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
+                    .rotate(45f)
+                    .background(CyanSecondary, shape = RoundedCornerShape(1.dp))
             )
         }
 
-        // Left & right trim handles
-        if (!isLocked) {
+        // Left & right trim handles active only when selected & unlocked so scrolling is never blocked
+        if (isSelected && !isLocked) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(13.dp)
+                    .width(12.dp)
                     .fillMaxHeight()
-                    .background(if (isSelected) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.30f))
+                    .background(Color.White.copy(alpha = 0.95f))
                     .pointerInput(clipId, "left") {
                         var originStart = 0f
                         var cumDx = 0f
@@ -353,7 +359,7 @@ internal fun DraggableClipSpan(
                 Box(
                     modifier = Modifier
                         .width(2.5.dp)
-                        .height(15.dp)
+                        .height(12.dp)
                         .background(Color(0xFF141622))
                 )
             }
@@ -361,9 +367,9 @@ internal fun DraggableClipSpan(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(13.dp)
+                    .width(12.dp)
                     .fillMaxHeight()
-                    .background(if (isSelected) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.30f))
+                    .background(Color.White.copy(alpha = 0.95f))
                     .pointerInput(clipId, "right") {
                         var originEnd = 0f
                         var cumDx = 0f
@@ -393,7 +399,7 @@ internal fun DraggableClipSpan(
                 Box(
                     modifier = Modifier
                         .width(2.5.dp)
-                        .height(15.dp)
+                        .height(12.dp)
                         .background(Color(0xFF141622))
                 )
             }
@@ -424,7 +430,7 @@ internal fun BackgroundTrackTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(30.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -521,7 +527,7 @@ internal fun VideoTrackTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(30.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -617,7 +623,7 @@ internal fun AudioTrackTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(30.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -706,7 +712,7 @@ internal fun TextTrackTimelineRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(30.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

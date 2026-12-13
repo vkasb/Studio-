@@ -3,21 +3,29 @@ package com.example.engine
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import com.example.model.BoneAttachmentTarget
+import com.example.model.CameraShakePreset
 import com.example.model.CharacterLayer
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.ChromaKeyConfig
+import com.example.model.ColorGradingConfig
 import com.example.model.PropLayer
 import com.example.model.SceneKeyframe
+import com.example.model.SceneTransitionType
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
 import com.example.model.VectorShapeKind
 import com.example.model.VideoLayer
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -49,6 +57,8 @@ object StudioStageRenderer {
         strokeJoin = Paint.Join.ROUND
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val gradingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val transitionAlphaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.WHITE
@@ -69,6 +79,142 @@ object StudioStageRenderer {
         val isLocked: Boolean
     )
 
+    private fun resolveFreePropMap(project: StudioProject, timeSec: Float): Map<String, EvaluatedTransform> {
+        val map = HashMap<String, EvaluatedTransform>(project.props.size)
+        for (pr in project.props) {
+            if (!pr.isVisible || timeSec < pr.startTimeSec || timeSec > pr.endTimeSec) continue
+            if (pr.parentLink.parentLayerId.isNullOrBlank()) {
+                map[pr.id] = ChromaToonsSpriteRig.evaluateActivity(
+                    pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
+                    pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false,
+                    pr.smoothMotion, pr.activityKeyframes, timeSec, pr.rotationDeg,
+                    baseFlippedVertical = pr.flippedVertical
+                )
+            }
+        }
+        return map
+    }
+
+    private fun evaluateSpriteWithParent(
+        sp: SpriteCharacterLayer,
+        timeSec: Float,
+        freeProps: Map<String, EvaluatedTransform>
+    ): EvaluatedTransform {
+        var eval = ChromaToonsSpriteRig.evaluateActivity(
+            startTimeSec = sp.startTimeSec,
+            endTimeSec = sp.endTimeSec,
+            startX = sp.startX,
+            startY = sp.startY,
+            endX = sp.endX,
+            endY = sp.endY,
+            baseScale = sp.scale,
+            baseFlipped = sp.flippedHorizontal,
+            basePose = sp.pose,
+            baseHandPose = sp.handPose,
+            baseSpeaking = sp.isSpeaking,
+            smoothMotion = sp.smoothMotion,
+            keyframes = sp.activityKeyframes,
+            timeSec = timeSec,
+            baseRotationDeg = sp.rotationDeg,
+            baseEmotion = sp.emotion,
+            baseEyeBlink = sp.eyeBlink,
+            baseEyeGazeX = sp.eyeGazeX,
+            baseEyeGazeY = sp.eyeGazeY,
+            baseEyebrowRaise = sp.eyebrowRaise,
+            baseEyebrowTiltDeg = sp.eyebrowTiltDeg,
+            baseHeadTiltDeg = sp.headTiltDeg,
+            baseFlippedVertical = sp.flippedVertical,
+            baseIkOffsets = sp.ikOffsets
+        )
+        val link = sp.parentLink
+        val parentId = link.parentLayerId
+        if (!parentId.isNullOrBlank() && eval.parentAttached) {
+            freeProps[parentId]?.let { parentEval ->
+                eval = eval.copy(
+                    x = parentEval.x + link.offsetXNorm,
+                    y = parentEval.y + link.offsetYNorm,
+                    rotationDeg = eval.rotationDeg + link.rotationOffsetDeg,
+                    scale = eval.scale * link.scaleMul.coerceIn(0.25f, 3f),
+                    pose = link.syncPose ?: eval.pose,
+                    isMoving = parentEval.isMoving || eval.isMoving
+                )
+            }
+        }
+        return eval
+    }
+
+    private fun evaluateCharWithParent(
+        ch: CharacterLayer,
+        timeSec: Float,
+        freeProps: Map<String, EvaluatedTransform>
+    ): EvaluatedTransform {
+        var eval = ChromaToonsSpriteRig.evaluateActivity(
+            startTimeSec = ch.startTimeSec,
+            endTimeSec = ch.endTimeSec,
+            startX = ch.startX,
+            startY = ch.startY,
+            endX = ch.endX,
+            endY = ch.endY,
+            baseScale = ch.scale,
+            baseFlipped = ch.flippedHorizontal,
+            basePose = ch.pose,
+            baseHandPose = ChromaHandPose.NEUTRAL,
+            baseSpeaking = ch.isSpeaking,
+            smoothMotion = ch.smoothMotion,
+            keyframes = ch.activityKeyframes,
+            timeSec = timeSec,
+            baseRotationDeg = ch.rotationDeg,
+            baseEmotion = ch.emotion,
+            baseEyeBlink = ch.eyeBlink,
+            baseEyeGazeX = ch.eyeGazeX,
+            baseEyeGazeY = ch.eyeGazeY,
+            baseEyebrowRaise = ch.eyebrowRaise,
+            baseEyebrowTiltDeg = ch.eyebrowTiltDeg,
+            baseHeadTiltDeg = ch.headTiltDeg,
+            baseFlippedVertical = ch.flippedVertical,
+            baseIkOffsets = ch.ikOffsets
+        )
+        val link = ch.parentLink
+        val parentId = link.parentLayerId
+        if (!parentId.isNullOrBlank() && eval.parentAttached) {
+            freeProps[parentId]?.let { parentEval ->
+                eval = eval.copy(
+                    x = parentEval.x + link.offsetXNorm,
+                    y = parentEval.y + link.offsetYNorm,
+                    rotationDeg = eval.rotationDeg + link.rotationOffsetDeg,
+                    scale = eval.scale * link.scaleMul.coerceIn(0.25f, 3f),
+                    pose = link.syncPose ?: eval.pose,
+                    isMoving = parentEval.isMoving || eval.isMoving
+                )
+            }
+        }
+        return eval
+    }
+
+    fun getCharacterIkHandles(
+        project: StudioProject,
+        selectedLayerId: String?,
+        timeSec: Float,
+        animTimeSec: Float = timeSec
+    ): List<IkJointHandle> {
+        val id = selectedLayerId ?: return emptyList()
+        val w = project.aspectRatio.widthPx.toFloat().coerceAtLeast(1f)
+        val h = project.aspectRatio.heightPx.toFloat().coerceAtLeast(1f)
+        val freeProps = resolveFreePropMap(project, timeSec)
+
+        project.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
+            if (!sp.isVisible || timeSec < sp.startTimeSec || timeSec > sp.endTimeSec) return emptyList()
+            val eval = evaluateSpriteWithParent(sp, timeSec, freeProps)
+            return ChromaToonsSpriteRig.computeSpriteBoneAnchors(sp, eval, w, h, animTimeSec).ikHandles
+        }
+        project.characters.firstOrNull { it.id == id }?.let { ch ->
+            if (!ch.isVisible || timeSec < ch.startTimeSec || timeSec > ch.endTimeSec) return emptyList()
+            val eval = evaluateCharWithParent(ch, timeSec, freeProps)
+            return VectorCharacterRenderer.computeVectorBoneAnchors(ch, eval, w, h, animTimeSec).ikHandles
+        }
+        return emptyList()
+    }
+
     fun getSelectedObjectBounds(
         project: StudioProject,
         selectedLayerId: String?,
@@ -79,20 +225,17 @@ object StudioStageRenderer {
         val aspect = project.aspectRatio.widthPx.toFloat() / project.aspectRatio.heightPx.coerceAtLeast(1).toFloat()
         val unitX = minOf(1f, 1f / aspect)
         val unitY = minOf(aspect, 1f)
+        val freeProps = resolveFreePropMap(project, timeSec)
 
         project.spriteCharacters.firstOrNull { it.id == id }?.let { sp ->
             if (!sp.isVisible || timeSec < sp.startTimeSec || timeSec > sp.endTimeSec) return null
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
-                sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                sp.activityKeyframes, timeSec, sp.rotationDeg
-            )
+            val eval = evaluateSpriteWithParent(sp, timeSec, freeProps)
             val anim = VideoFrameExtractor.evaluateAnimation(sp.animation, animTimeSec - sp.startTimeSec)
             val sc = eval.scale * anim.scaleMul * sp.rigProportionScale
             val halfWUnits = if (sp.rigMode == com.example.model.PngRigMode.SINGLE_PNG_FACE_RIG) {
                 val cachedBmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(null, sp.spriteSheetPath)
-                val aspect = cachedBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.75f
-                (133f * aspect).coerceIn(48f, 165f)
+                val bmpAspect = cachedBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.75f
+                (133f * bmpAspect).coerceIn(48f, 165f)
             } else {
                 76f
             }
@@ -110,11 +253,7 @@ object StudioStageRenderer {
 
         project.characters.firstOrNull { it.id == id }?.let { ch ->
             if (!ch.isVisible || timeSec < ch.startTimeSec || timeSec > ch.endTimeSec) return null
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
-                ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                ch.activityKeyframes, timeSec, ch.rotationDeg
-            )
+            val eval = evaluateCharWithParent(ch, timeSec, freeProps)
             val anim = VideoFrameExtractor.evaluateAnimation(ch.animation, animTimeSec - ch.startTimeSec)
             val sc = eval.scale * anim.scaleMul
             return StageObjectBounds(
@@ -134,7 +273,7 @@ object StudioStageRenderer {
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 vid.startTimeSec, vid.endTimeSec, vid.startX, vid.startY, vid.endX, vid.endY,
                 vid.scale, vid.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, vid.smoothMotion,
-                vid.activityKeyframes, timeSec, vid.rotationDeg
+                vid.activityKeyframes, timeSec, vid.rotationDeg, baseFlippedVertical = vid.flippedVertical
             )
             val anim = VideoFrameExtractor.evaluateAnimation(vid.animation, animTimeSec - vid.startTimeSec)
             val sc = eval.scale * anim.scaleMul
@@ -152,11 +291,7 @@ object StudioStageRenderer {
 
         project.props.firstOrNull { it.id == id }?.let { pr ->
             if (!pr.isVisible || timeSec < pr.startTimeSec || timeSec > pr.endTimeSec) return null
-            val eval = ChromaToonsSpriteRig.evaluateActivity(
-                pr.startTimeSec, pr.endTimeSec, pr.startX, pr.startY, pr.endX, pr.endY,
-                pr.scale, pr.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, pr.smoothMotion,
-                pr.activityKeyframes, timeSec, pr.rotationDeg
-            )
+            val eval = resolvePropWithParent(pr, project, timeSec, animTimeSec, freeProps)
             val anim = VideoFrameExtractor.evaluateAnimation(pr.animation, animTimeSec - pr.startTimeSec)
             val sc = eval.scale * anim.scaleMul
             return StageObjectBounds(
@@ -176,7 +311,7 @@ object StudioStageRenderer {
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 sh.startTimeSec, sh.endTimeSec, sh.startX, sh.startY, sh.endX, sh.endY,
                 sh.scale, sh.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, sh.smoothMotion,
-                sh.activityKeyframes, timeSec, sh.rotationDeg
+                sh.activityKeyframes, timeSec, sh.rotationDeg, baseFlippedVertical = sh.flippedVertical
             )
             val anim = VideoFrameExtractor.evaluateAnimation(sh.animation, animTimeSec - sh.startTimeSec)
             val sc = eval.scale * anim.scaleMul
@@ -201,10 +336,15 @@ object StudioStageRenderer {
                 com.example.model.TextTrackType.DIALOGUE_SUBTITLE -> 0.82f
                 com.example.model.TextTrackType.BOTTOM_WATERMARK -> 0.92f
             }
+            val w = project.aspectRatio.widthPx.toFloat().coerceAtLeast(1f)
+            val h = project.aspectRatio.heightPx.toFloat().coerceAtLeast(1f)
+            val anchorHead = tx.attachedCharacterId?.let { charId ->
+                findCharHeadAnchorNorm(project, charId, timeSec, animTimeSec, w, h, freeProps)
+            }
             return StageObjectBounds(
                 id = tx.id,
-                centerXNorm = (tx.posX ?: 0.5f) + anim.offsetXNorm,
-                centerYNorm = (tx.posY ?: defY) + anim.offsetYNorm,
+                centerXNorm = (anchorHead?.let { it.first + tx.attachOffsetX } ?: tx.posX ?: 0.5f) + anim.offsetXNorm,
+                centerYNorm = (anchorHead?.let { it.second + tx.attachOffsetY } ?: tx.posY ?: defY) + anim.offsetYNorm,
                 halfWNorm = (0.36f * tx.scale * anim.scaleMul).coerceIn(0.14f, 0.48f),
                 halfHNorm = (0.068f * tx.scale * anim.scaleMul).coerceIn(0.04f, 0.28f),
                 rotationDeg = tx.rotationDeg,
@@ -214,6 +354,101 @@ object StudioStageRenderer {
         }
 
         return null
+    }
+
+    private fun findCharHeadAnchorNorm(
+        project: StudioProject,
+        charId: String,
+        timeSec: Float,
+        animTimeSec: Float,
+        stageWidth: Float,
+        stageHeight: Float,
+        freeProps: Map<String, EvaluatedTransform>
+    ): Pair<Float, Float>? {
+        project.spriteCharacters.firstOrNull { it.id == charId }?.let { sp ->
+            if (!sp.isVisible || timeSec < sp.startTimeSec || timeSec > sp.endTimeSec) return null
+            val eval = evaluateSpriteWithParent(sp, timeSec, freeProps)
+            return ChromaToonsSpriteRig.computeSpriteBoneAnchors(sp, eval, stageWidth, stageHeight, animTimeSec).headNorm
+        }
+        project.characters.firstOrNull { it.id == charId }?.let { ch ->
+            if (!ch.isVisible || timeSec < ch.startTimeSec || timeSec > ch.endTimeSec) return null
+            val eval = evaluateCharWithParent(ch, timeSec, freeProps)
+            return VectorCharacterRenderer.computeVectorBoneAnchors(ch, eval, stageWidth, stageHeight, animTimeSec).headNorm
+        }
+        return null
+    }
+
+    private fun resolvePropWithParent(
+        prop: PropLayer,
+        project: StudioProject,
+        timeSec: Float,
+        animTimeSec: Float,
+        freeProps: Map<String, EvaluatedTransform>
+    ): EvaluatedTransform {
+        var eval = ChromaToonsSpriteRig.evaluateActivity(
+            prop.startTimeSec, prop.endTimeSec, prop.startX, prop.startY, prop.endX, prop.endY,
+            prop.scale, prop.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false,
+            prop.smoothMotion, prop.activityKeyframes, timeSec, prop.rotationDeg,
+            baseFlippedVertical = prop.flippedVertical
+        )
+        val link = prop.parentLink
+        val parentId = link.parentLayerId
+        if (!parentId.isNullOrBlank() && link.targetBone != BoneAttachmentTarget.NONE && eval.parentAttached) {
+            val w = project.aspectRatio.widthPx.toFloat().coerceAtLeast(1f)
+            val h = project.aspectRatio.heightPx.toFloat().coerceAtLeast(1f)
+            val anchors = project.spriteCharacters.firstOrNull { it.id == parentId }?.let { sp ->
+                if (sp.isVisible && timeSec >= sp.startTimeSec && timeSec <= sp.endTimeSec) {
+                    val ce = evaluateSpriteWithParent(sp, timeSec, freeProps)
+                    ChromaToonsSpriteRig.computeSpriteBoneAnchors(sp, ce, w, h, animTimeSec)
+                } else null
+            } ?: project.characters.firstOrNull { it.id == parentId }?.let { ch ->
+                if (ch.isVisible && timeSec >= ch.startTimeSec && timeSec <= ch.endTimeSec) {
+                    val ce = evaluateCharWithParent(ch, timeSec, freeProps)
+                    VectorCharacterRenderer.computeVectorBoneAnchors(ch, ce, w, h, animTimeSec)
+                } else null
+            }
+            if (anchors != null) {
+                val bonePt = when (link.targetBone) {
+                    BoneAttachmentTarget.LEFT_HAND -> anchors.leftHandNorm
+                    BoneAttachmentTarget.RIGHT_HAND -> anchors.rightHandNorm
+                    BoneAttachmentTarget.HEAD -> anchors.headNorm
+                    BoneAttachmentTarget.TORSO, BoneAttachmentTarget.VEHICLE_SEAT -> anchors.torsoNorm
+                    BoneAttachmentTarget.NONE -> anchors.centerXNorm to anchors.centerYNorm
+                }
+                eval = eval.copy(
+                    x = bonePt.first + link.offsetXNorm,
+                    y = bonePt.second + link.offsetYNorm,
+                    rotationDeg = eval.rotationDeg + anchors.rotationDeg + link.rotationOffsetDeg,
+                    scale = eval.scale * anchors.scale * link.scaleMul.coerceIn(0.25f, 3f)
+                )
+            }
+        }
+        return eval
+    }
+
+    private fun buildColorGradingMatrix(grading: ColorGradingConfig): ColorMatrix? {
+        val hasChange = abs(grading.brightness) > 0.01f ||
+            abs(grading.contrast - 1f) > 0.01f ||
+            abs(grading.saturation - 1f) > 0.01f
+        if (!hasChange) return null
+
+        val cm = ColorMatrix()
+        val sat = ColorMatrix().apply { setSaturation(grading.saturation.coerceIn(0f, 2f)) }
+        cm.postConcat(sat)
+
+        val c = grading.contrast.coerceIn(0.4f, 2.0f)
+        val b = (grading.brightness.coerceIn(-0.5f, 0.5f)) * 255f
+        val t = (1f - c) * 128f + b
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, t,
+                0f, c, 0f, 0f, t,
+                0f, 0f, c, 0f, t,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        cm.postConcat(contrastMatrix)
+        return cm
     }
 
     fun renderFrame(
@@ -234,10 +469,29 @@ object StudioStageRenderer {
     ) {
         val activeSelId = selectedLayerId ?: selectedCharacterId ?: selectedPropId
 
-        canvas.save()
+        val gradingMatrix = buildColorGradingMatrix(project.colorGrading)
+        val rootSave = if (gradingMatrix != null) {
+            gradingPaint.colorFilter = ColorMatrixColorFilter(gradingMatrix)
+            canvas.saveLayer(0f, 0f, width, height, gradingPaint)
+        } else {
+            canvas.save()
+        }
         canvas.clipRect(0f, 0f, width, height)
 
-        // Apply Camera Preview Zoom & Pan ONLY in Editing Preview View — NEVER on final export
+        // Camera Shake FX (applied consistently in preview & export)
+        if (project.cameraShakePreset != CameraShakePreset.NONE) {
+            val (ampPx, freq) = when (project.cameraShakePreset) {
+                CameraShakePreset.SUBTLE_HANDHELD -> minOf(width, height) * 0.006f to 5.5f
+                CameraShakePreset.ACTION_IMPACT -> minOf(width, height) * 0.018f to 22f
+                CameraShakePreset.EARTHQUAKE -> minOf(width, height) * 0.028f to 31f
+                CameraShakePreset.NONE -> 0f to 0f
+            }
+            val shakeX = sin(animTimeSec * freq) * ampPx
+            val shakeY = cos(animTimeSec * freq * 1.37f) * ampPx * 0.8f
+            canvas.translate(shakeX, shakeY)
+        }
+
+        // Apply Editing View Camera Zoom & Pan ONLY in preview — NEVER on export
         if (applyPreviewCamera && !exactForExport) {
             val zoom = project.cameraZoom.coerceIn(0.4f, 4.0f)
             canvas.translate(width / 2f + project.cameraPanX * width, height / 2f + project.cameraPanY * height)
@@ -245,26 +499,131 @@ object StudioStageRenderer {
             canvas.translate(-width / 2f, -height / 2f)
         }
 
-        // 1. Active Scene Keyframe at timeSec (respecting clip durationSec range)
-        val activeScene: SceneKeyframe? = project.sceneKeyframes
+        // 1. Active & Outgoing Scene Keyframes + Scene Transitions
+        val sortedScenes = project.sceneKeyframes.sortedBy { it.timestampSec }
+        val activeScene: SceneKeyframe? = sortedScenes
             .filter { timeSec >= it.timestampSec && timeSec <= it.timestampSec + it.durationSec }
             .maxByOrNull { it.timestampSec }
-            ?: project.sceneKeyframes
-                .filter { it.timestampSec <= timeSec }
-                .maxByOrNull { it.timestampSec }
-            ?: project.sceneKeyframes.minByOrNull { it.timestampSec }
+            ?: sortedScenes.filter { it.timestampSec <= timeSec }.maxByOrNull { it.timestampSec }
+            ?: sortedScenes.firstOrNull()
 
-        VectorSceneRenderer.renderBackground(
-            canvas = canvas,
-            width = width,
-            height = height,
-            chromaKeyEnabled = project.chromaKeyEnabled,
-            activeScene = activeScene,
-            timeSec = animTimeSec,
-            fallbackBgPreset = project.bgPreset
-        )
+        val activeIdx = if (activeScene != null) sortedScenes.indexOf(activeScene) else -1
+        val prevScene = if (activeIdx > 0) sortedScenes[activeIdx - 1] else null
+        val transDur = activeScene?.transitionDurationSec?.coerceIn(0.1f, 3.0f) ?: 0.6f
+        val elapsedInScene = if (activeScene != null) timeSec - activeScene.timestampSec else 99f
+        val inTransition = activeScene != null &&
+            prevScene != null &&
+            activeScene.transition != SceneTransitionType.NONE &&
+            elapsedInScene >= 0f &&
+            elapsedInScene < transDur
 
-        // 2. Z-Sorted Videos, Shapes, Vector Characters, Chroma Toons Sprite Characters & Props
+        val parallaxShift = project.cameraPanX
+        if (inTransition && activeScene != null && prevScene != null) {
+            val p = (elapsedInScene / transDur).coerceIn(0f, 1f)
+            when (activeScene.transition) {
+                SceneTransitionType.FADE, SceneTransitionType.CROSS_DISSOLVE -> {
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    transitionAlphaPaint.alpha = (p * 255f).toInt().coerceIn(0, 255)
+                    val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.restoreToCount(lSave)
+                }
+                SceneTransitionType.SLIDE -> {
+                    canvas.save()
+                    canvas.translate(-width * p, 0f)
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.restore()
+                    canvas.save()
+                    canvas.translate(width * (1f - p), 0f)
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.restore()
+                }
+                SceneTransitionType.ZOOM -> {
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    transitionAlphaPaint.alpha = (p * 255f).toInt().coerceIn(0, 255)
+                    val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                    val z = 0.85f + 0.15f * p
+                    canvas.scale(z, z, width / 2f, height / 2f)
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.restoreToCount(lSave)
+                }
+                SceneTransitionType.WIPE -> {
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, width * p, height)
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                    canvas.restore()
+                }
+                SceneTransitionType.NONE -> {
+                    VectorSceneRenderer.renderBackground(
+                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
+                    )
+                }
+            }
+        } else {
+            VectorSceneRenderer.renderBackground(
+                canvas = canvas,
+                width = width,
+                height = height,
+                chromaKeyEnabled = project.chromaKeyEnabled,
+                activeScene = activeScene,
+                timeSec = animTimeSec,
+                fallbackBgPreset = project.bgPreset,
+                parallaxShiftNorm = parallaxShift
+            )
+        }
+
+        // 2. Resolve Parent-Child Links + Character Anchors
+        val freeProps = resolveFreePropMap(project, timeSec)
+        val spriteEvalMap = HashMap<String, EvaluatedTransform>()
+        val charEvalMap = HashMap<String, EvaluatedTransform>()
+        val charAnchors = HashMap<String, ResolvedCharacterAnchors>()
+
+        for (sp in project.spriteCharacters) {
+            if (sp.isVisible && timeSec >= sp.startTimeSec && timeSec <= sp.endTimeSec) {
+                val ev = evaluateSpriteWithParent(sp, timeSec, freeProps)
+                spriteEvalMap[sp.id] = ev
+                charAnchors[sp.id] = ChromaToonsSpriteRig.computeSpriteBoneAnchors(sp, ev, width, height, animTimeSec)
+            }
+        }
+        for (ch in project.characters) {
+            if (ch.isVisible && timeSec >= ch.startTimeSec && timeSec <= ch.endTimeSec) {
+                val ev = evaluateCharWithParent(ch, timeSec, freeProps)
+                charEvalMap[ch.id] = ev
+                charAnchors[ch.id] = VectorCharacterRenderer.computeVectorBoneAnchors(ch, ev, width, height, animTimeSec)
+            }
+        }
+
+        // 2b. Optional Onion Skinning (ghost prev & next keyframes behind active character)
+        if (project.onionSkinEnabled && !exactForExport && activeSelId != null) {
+            renderOnionSkinGhosts(
+                canvas = canvas,
+                project = project,
+                selectedId = activeSelId,
+                width = width,
+                height = height,
+                timeSec = timeSec,
+                context = context
+            )
+        }
+
+        // 3. Z-Sorted Scene Layers
         val combined = buildList {
             project.videos.forEach { add(RenderableLayer.Video(it)) }
             project.shapes.forEach { add(RenderableLayer.Shape(it)) }
@@ -284,7 +643,8 @@ object StudioStageRenderer {
                         timeSec = timeSec,
                         animTimeSec = animTimeSec,
                         isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                        exactForExport = exactForExport
+                        exactForExport = exactForExport,
+                        chromaKeyConfig = project.chromaKeyConfig
                     )
                 }
                 is RenderableLayer.Shape -> {
@@ -307,7 +667,8 @@ object StudioStageRenderer {
                         timeSec = timeSec,
                         audioAmplitude = audioAmplitude,
                         isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                        animTimeSec = animTimeSec
+                        animTimeSec = animTimeSec,
+                        overrideEval = charEvalMap[item.layer.id]
                     )
                 }
                 is RenderableLayer.SpriteChar -> {
@@ -320,11 +681,13 @@ object StudioStageRenderer {
                         timeSec = timeSec,
                         animTimeSec = animTimeSec,
                         audioAmplitude = audioAmplitude,
-                        isSelected = showSelectionOverlay && item.layer.id == activeSelId
+                        isSelected = showSelectionOverlay && item.layer.id == activeSelId,
+                        overrideEval = spriteEvalMap[item.layer.id]
                     )
                 }
                 is RenderableLayer.Prop -> {
                     if (item.layer.isVisible) {
+                        val propEval = resolvePropWithParent(item.layer, project, timeSec, animTimeSec, freeProps)
                         VectorSceneRenderer.renderPropLayer(
                             canvas = canvas,
                             prop = item.layer,
@@ -332,16 +695,19 @@ object StudioStageRenderer {
                             stageHeight = height,
                             timeSec = timeSec,
                             isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                            animTimeSec = animTimeSec
+                            animTimeSec = animTimeSec,
+                            overrideEval = propEval,
+                            chromaKeyConfig = project.chromaKeyConfig
                         )
                     }
                 }
             }
         }
 
-        // 3. Text Overlays in stage coordinate space (so editing zoom scales text too, while export stays 1x)
+        // 4. Text Overlays & Attached Character Speech Bubbles
         for (overlay in project.textOverlays) {
             if (overlay.isVisible) {
+                val attachedHead = overlay.attachedCharacterId?.let { charAnchors[it]?.headNorm }
                 VectorSceneRenderer.renderTextOverlay(
                     canvas = canvas,
                     overlay = overlay,
@@ -349,12 +715,62 @@ object StudioStageRenderer {
                     stageHeight = height,
                     timeSec = timeSec,
                     isSelected = showSelectionOverlay && overlay.id == activeSelId,
-                    animTimeSec = animTimeSec
+                    animTimeSec = animTimeSec,
+                    attachedHeadNorm = attachedHead
                 )
             }
         }
 
-        canvas.restore()
+        canvas.restoreToCount(rootSave)
+    }
+
+    private fun renderOnionSkinGhosts(
+        canvas: Canvas,
+        project: StudioProject,
+        selectedId: String,
+        width: Float,
+        height: Float,
+        timeSec: Float,
+        context: Context?
+    ) {
+        project.spriteCharacters.firstOrNull { it.id == selectedId }?.let { sp ->
+            val sorted = sp.activityKeyframes.sortedBy { it.timeSec }
+            val prevKf = sorted.lastOrNull { it.timeSec < timeSec - 0.04f }
+            val nextKf = sorted.firstOrNull { it.timeSec > timeSec + 0.04f }
+            listOfNotNull(prevKf, nextKf).forEach { kf ->
+                val ghostLayer = sp.copy(opacity = 0.24f, isSpeaking = false)
+                ChromaToonsSpriteRig.renderSpriteCharacter(
+                    context = context,
+                    canvas = canvas,
+                    layer = ghostLayer,
+                    stageWidth = width,
+                    stageHeight = height,
+                    timeSec = kf.timeSec,
+                    animTimeSec = kf.timeSec,
+                    audioAmplitude = 0f,
+                    isSelected = false
+                )
+            }
+            return
+        }
+        project.characters.firstOrNull { it.id == selectedId }?.let { ch ->
+            val sorted = ch.activityKeyframes.sortedBy { it.timeSec }
+            val prevKf = sorted.lastOrNull { it.timeSec < timeSec - 0.04f }
+            val nextKf = sorted.firstOrNull { it.timeSec > timeSec + 0.04f }
+            listOfNotNull(prevKf, nextKf).forEach { kf ->
+                val ghostLayer = ch.copy(opacity = 0.24f, isSpeaking = false)
+                VectorCharacterRenderer.renderCharacter(
+                    canvas = canvas,
+                    layer = ghostLayer,
+                    stageWidth = width,
+                    stageHeight = height,
+                    timeSec = kf.timeSec,
+                    audioAmplitude = 0f,
+                    isSelected = false,
+                    animTimeSec = kf.timeSec
+                )
+            }
+        }
     }
 
     private fun renderVideoLayer(
@@ -365,7 +781,8 @@ object StudioStageRenderer {
         timeSec: Float,
         animTimeSec: Float,
         isSelected: Boolean,
-        exactForExport: Boolean
+        exactForExport: Boolean,
+        chromaKeyConfig: ChromaKeyConfig
     ) {
         if (!video.isVisible || timeSec < video.startTimeSec || timeSec > video.endTimeSec) return
         val eval = ChromaToonsSpriteRig.evaluateActivity(
@@ -383,17 +800,26 @@ object StudioStageRenderer {
             smoothMotion = video.smoothMotion,
             keyframes = video.activityKeyframes,
             timeSec = timeSec,
-            baseRotationDeg = video.rotationDeg
+            baseRotationDeg = video.rotationDeg,
+            baseFlippedVertical = video.flippedVertical
         )
 
         val clipElapsed = (timeSec - video.startTimeSec).coerceAtLeast(0f)
         val trimRange = (video.trimEndSec - video.trimStartSec).coerceAtLeast(0.5f)
-        val rawSourceTime = video.trimStartSec + ((clipElapsed * video.speed) % trimRange)
-        val bmp = VideoFrameExtractor.getFrameBitmap(
+        val loopPos = (clipElapsed * video.speed) % trimRange
+        val rawSourceTime = if (video.isReversed) {
+            (video.trimEndSec - loopPos).coerceIn(video.trimStartSec, video.trimEndSec)
+        } else {
+            video.trimStartSec + loopPos
+        }
+        val rawBmp = VideoFrameExtractor.getFrameBitmap(
             filePath = video.filePath,
             sourceTimeSec = rawSourceTime,
             exactForExport = exactForExport
         ) ?: return
+        val bmp = if (chromaKeyConfig.enabled) {
+            VideoFrameExtractor.applyChromaKeyCached(rawBmp, chromaKeyConfig)
+        } else rawBmp
 
         val animState = VideoFrameExtractor.evaluateAnimation(video.animation, animTimeSec - video.startTimeSec)
         val x = (eval.x + animState.offsetXNorm) * stageWidth
@@ -419,7 +845,9 @@ object StudioStageRenderer {
         canvas.save()
         canvas.translate(x, y)
         canvas.rotate(eval.rotationDeg)
-        if (eval.flipped) canvas.scale(-1f, 1f)
+        val sx = if (eval.flipped) -1f else 1f
+        val sy = if (eval.flippedVertical) -1f else 1f
+        canvas.scale(sx, sy)
         canvas.drawBitmap(
             bmp,
             srcRect,
@@ -469,7 +897,8 @@ object StudioStageRenderer {
             smoothMotion = shape.smoothMotion,
             keyframes = shape.activityKeyframes,
             timeSec = timeSec,
-            baseRotationDeg = shape.rotationDeg
+            baseRotationDeg = shape.rotationDeg,
+            baseFlippedVertical = shape.flippedVertical
         )
 
         val animState = VideoFrameExtractor.evaluateAnimation(shape.animation, animTimeSec - shape.startTimeSec)
@@ -482,7 +911,9 @@ object StudioStageRenderer {
 
         canvas.save()
         canvas.translate(x, y)
-        if (eval.flipped) canvas.scale(-1f, 1f)
+        val sx = if (eval.flipped) -1f else 1f
+        val sy = if (eval.flippedVertical) -1f else 1f
+        canvas.scale(sx, sy)
         canvas.rotate(eval.rotationDeg)
 
         when (shape.kind) {

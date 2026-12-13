@@ -37,10 +37,11 @@ enum class VoiceChangerPreset(
     NORMAL("Normal", 1.0f, "Original voice"),
     CHILD("Baccha", 1.38f, "Cute kid voice"),
     FEMALE("Ladki / Ladies", 1.22f, "Bright female tone"),
+    MALE("Male", 0.82f, "Deep male tone"),
     ELDERLY("Budha", 0.88f, "Elderly shaky tone"),
     DEMON("Rakshas", 0.68f, "Deep monster growl"),
-    ROBOT("Robot", 1.0f, "Metallic AI robot"),
-    CARTOON("Cartoon", 1.56f, "Playful chipmunk")
+    ROBOT("Robot", 1.0f, "Metallic robot"),
+    CARTOON("Cartoon", 1.56f, "Playful high pitch")
 }
 
 enum class StageBgPreset(val label: String, val colorHex: Long) {
@@ -71,13 +72,21 @@ enum class CharacterPose(val label: String) {
     STANDING("Idle"),
     WALK("Walk"),
     RUN("Run"),
-    TALK("Talk"),
-    ANGRY_POSE("Angry"),
     SEATED_PADMASANA("Sit"),
-    KICK("Kick"),
+    JUMP("Jump"),
+    FALL("Fall Down"),
     PUNCH("Punch"),
+    KICK("Kick"),
     DANCE("Dance"),
-    FALL("Fall"),
+    WAVE("Wave"),
+    POINT("Point"),
+    LAUGH("Laugh"),
+    CRY("Cry"),
+    ANGRY_POSE("Angry"),
+    THINKING("Thinking"),
+    SCARED("Scared"),
+    DRIVING_PUSHING("Drive/Push"),
+    TALK("Talk"),
     SLEEP("Sleep")
 }
 
@@ -226,6 +235,45 @@ enum class LayerAnimationType(val label: String) {
     FLOAT("Float")
 }
 
+enum class EasingCurve(val label: String) {
+    LINEAR("Linear"),
+    EASE_IN("Ease In"),
+    EASE_OUT("Ease Out"),
+    EASE_IN_OUT("Smooth")
+}
+
+enum class SceneTransitionType(val label: String) {
+    NONE("None"),
+    FADE("Fade"),
+    CROSS_DISSOLVE("Dissolve"),
+    SLIDE("Slide"),
+    ZOOM("Zoom"),
+    WIPE("Wipe")
+}
+
+enum class CameraShakePreset(val label: String) {
+    NONE("Off"),
+    SUBTLE_HANDHELD("Handheld"),
+    ACTION_IMPACT("Impact"),
+    EARTHQUAKE("Quake")
+}
+
+enum class BoneAttachmentTarget(val label: String) {
+    NONE("Free"),
+    LEFT_HAND("L Hand"),
+    RIGHT_HAND("R Hand"),
+    HEAD("Head"),
+    TORSO("Torso"),
+    VEHICLE_SEAT("Ride/Push")
+}
+
+enum class TextBubbleStyle(val label: String) {
+    NONE("Plain"),
+    SPEECH_BUBBLE("Speech"),
+    THOUGHT_BUBBLE("Thought"),
+    SHOUT_BURST("Shout")
+}
+
 enum class TextFontFamily(val label: String) {
     DEFAULT("Sans Bold"),
     SERIF("Serif"),
@@ -249,20 +297,62 @@ enum class PngRigMode(val label: String) {
     SINGLE_PNG_FACE_RIG("Single / Cutout PNG")
 }
 
-enum class OnlineAssetCategory(val label: String, val defaultQuery: String) {
-    ALL("All", "cartoon vector"),
-    CHARACTERS("Characters", "cartoon character png"),
-    VEHICLES("Vehicles", "cartoon car vector"),
-    OBJECTS("Objects", "cartoon prop object"),
-    BACKGROUNDS("BG Photos", "landscape background scene")
-}
-
 @JsonClass(generateAdapter = true)
 data class NormalizedFaceRect(
     val x: Float = 0.50f,
-    val y: Float = 0.34f,
-    val w: Float = 0.22f,
-    val h: Float = 0.12f
+    val y: Float = 0.72f,
+    val w: Float = 0.20f,
+    val h: Float = 0.10f
+)
+
+@JsonClass(generateAdapter = true)
+data class BoneIkOffsets(
+    val headDx: Float = 0f,
+    val headDy: Float = 0f,
+    val torsoDx: Float = 0f,
+    val torsoDy: Float = 0f,
+    val leftElbowDx: Float = 0f,
+    val leftElbowDy: Float = 0f,
+    val leftHandDx: Float = 0f,
+    val leftHandDy: Float = 0f,
+    val rightElbowDx: Float = 0f,
+    val rightElbowDy: Float = 0f,
+    val rightHandDx: Float = 0f,
+    val rightHandDy: Float = 0f,
+    val leftKneeDx: Float = 0f,
+    val leftKneeDy: Float = 0f,
+    val leftFootDx: Float = 0f,
+    val leftFootDy: Float = 0f,
+    val rightKneeDx: Float = 0f,
+    val rightKneeDy: Float = 0f,
+    val rightFootDx: Float = 0f,
+    val rightFootDy: Float = 0f
+)
+
+@JsonClass(generateAdapter = true)
+data class ParentLinkConfig(
+    val parentLayerId: String? = null,
+    val targetBone: BoneAttachmentTarget = BoneAttachmentTarget.NONE,
+    val offsetXNorm: Float = 0f,
+    val offsetYNorm: Float = 0f,
+    val rotationOffsetDeg: Float = 0f,
+    val scaleMul: Float = 1.0f,
+    val syncPose: CharacterPose? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ChromaKeyConfig(
+    val enabled: Boolean = false,
+    val keyGreen: Boolean = true,
+    val threshold: Float = 0.28f,
+    val smoothness: Float = 0.14f
+)
+
+@JsonClass(generateAdapter = true)
+data class ColorGradingConfig(
+    val brightness: Float = 0f,
+    val contrast: Float = 1.0f,
+    val saturation: Float = 1.0f
 )
 
 @JsonClass(generateAdapter = true)
@@ -273,6 +363,7 @@ data class ActivityKeyframe(
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val pose: CharacterPose = CharacterPose.STANDING,
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
     val handPose: ChromaHandPose = ChromaHandPose.NEUTRAL,
@@ -284,7 +375,10 @@ data class ActivityKeyframe(
     val eyeGazeY: Float = 0f,
     val eyebrowRaise: Float = 0f,
     val eyebrowTiltDeg: Float = 0f,
-    val headTiltDeg: Float = 0f
+    val headTiltDeg: Float = 0f,
+    val easing: EasingCurve = EasingCurve.LINEAR,
+    val ikOffsets: BoneIkOffsets = BoneIkOffsets(),
+    val parentAttached: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -303,6 +397,7 @@ data class CharacterLayer(
     val speed: Float = 1.0f,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val zOrder: Int = 1,
     val pose: CharacterPose = CharacterPose.STANDING,
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
@@ -317,9 +412,15 @@ data class CharacterLayer(
     val eyebrowRaise: Float = 0f,
     val eyebrowTiltDeg: Float = 0f,
     val headTiltDeg: Float = 0f,
+    val mouthOffsetX: Float = 0f,
+    val mouthOffsetY: Float = 0f,
+    val mouthWidthScale: Float = 1.0f,
+    val mouthHeightScale: Float = 1.0f,
     val autoBlinkEnabled: Boolean = true,
     val linkedVoiceTrackId: String? = null,
     val voiceLanguageTag: String = "hi-IN",
+    val ikOffsets: BoneIkOffsets = BoneIkOffsets(),
+    val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -339,6 +440,7 @@ data class SpriteCharacterLayer(
     val speed: Float = 1.0f,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val zOrder: Int = 3,
     val pose: CharacterPose = CharacterPose.STANDING,
     val handPose: ChromaHandPose = ChromaHandPose.NEUTRAL,
@@ -354,9 +456,15 @@ data class SpriteCharacterLayer(
     val legOffsetY: Float = 0f,
     val rigProportionScale: Float = 1.0f,
     val rigMode: PngRigMode = PngRigMode.AUTO_CHROMA_SHEET,
-    val mouthBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.34f, 0.22f, 0.12f),
-    val eyesBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.23f, 0.30f, 0.10f),
-    val eyebrowsBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.17f, 0.32f, 0.08f),
+    // Head-local normalized coordinates [0..1] within the head bounding box
+    val mouthBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.72f, 0.20f, 0.10f),
+    val eyesBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.42f, 0.36f, 0.14f),
+    val eyebrowsBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.28f, 0.38f, 0.10f),
+    val headBoxInImage: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.24f, 0.38f, 0.28f),
+    val mouthOffsetX: Float = 0f,
+    val mouthOffsetY: Float = 0f,
+    val mouthWidthScale: Float = 1.0f,
+    val mouthHeightScale: Float = 1.0f,
     val customVisemePaths: Map<String, String> = emptyMap(),
     val mouthColorHex: Long = 0xFFB83B4A,
     val useCustomFacialOverlay: Boolean = false,
@@ -370,6 +478,8 @@ data class SpriteCharacterLayer(
     val autoBlinkEnabled: Boolean = true,
     val linkedVoiceTrackId: String? = null,
     val voiceLanguageTag: String = "hi-IN",
+    val ikOffsets: BoneIkOffsets = BoneIkOffsets(),
+    val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -399,6 +509,7 @@ data class ShapeLayer(
     val rotationDeg: Float = 0f,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val smoothMotion: Boolean = true,
     val fillColorHex: Long = 0xFF3E63B8,
     val borderColorHex: Long = 0xFFFFFFFF,
@@ -412,8 +523,7 @@ data class ShapeLayer(
 
 enum class PropSourceType {
     BUILT_IN_VECTOR_EMOJI,
-    LOCAL_IMAGE_FILE,
-    ONLINE_CACHED_IMAGE
+    LOCAL_IMAGE_FILE
 }
 
 @JsonClass(generateAdapter = true)
@@ -436,11 +546,13 @@ data class PropLayer(
     val cropBottom: Float = 1f,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val smoothMotion: Boolean = true,
     val zOrder: Int = 2,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
+    val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -463,6 +575,7 @@ data class VideoLayer(
     val opacity: Float = 1.0f,
     val volume: Float = 1.0f,
     val speed: Float = 1.0f,
+    val isReversed: Boolean = false,
     val isMuted: Boolean = false,
     val cropLeft: Float = 0f,
     val cropTop: Float = 0f,
@@ -470,6 +583,7 @@ data class VideoLayer(
     val cropBottom: Float = 1f,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
     val flippedHorizontal: Boolean = false,
+    val flippedVertical: Boolean = false,
     val smoothMotion: Boolean = true,
     val zOrder: Int = 1,
     val isVisible: Boolean = true,
@@ -488,7 +602,10 @@ data class SceneKeyframe(
     val imagePath: String? = null,
     val label: String = "Scene 1",
     val isVisible: Boolean = true,
-    val isLocked: Boolean = false
+    val isLocked: Boolean = false,
+    val transition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.6f,
+    val parallaxFactor: Float = 0.25f
 )
 
 enum class TextTrackType(val label: String) {
@@ -516,6 +633,11 @@ data class TextOverlayItem(
     val opacity: Float = 1.0f,
     val hasBackground: Boolean = true,
     val animation: LayerAnimationType = LayerAnimationType.NONE,
+    val bubbleStyle: TextBubbleStyle = TextBubbleStyle.NONE,
+    val typewriterReveal: Boolean = false,
+    val attachedCharacterId: String? = null,
+    val attachOffsetX: Float = 0f,
+    val attachOffsetY: Float = -0.22f,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val isAutoCaption: Boolean = false
@@ -523,12 +645,10 @@ data class TextOverlayItem(
 
 enum class AudioSourceType(val label: String) {
     TTS_OFFLINE("Offline Device TTS"),
-    TTS_GEMINI("Gemini / Google TTS"),
-    TTS_CUSTOM_API("Custom API Audio"),
     VOICE_RECORDING("Mic Voice Recording"),
-    VOICEOVER_FILE("Voiceover File"),
-    ONLINE_BGM("Copyright-Free BGM"),
-    LOCAL_BGM("Local Audio BGM")
+    VOICEOVER_FILE("Local Voiceover File"),
+    LOCAL_BGM("Local Audio BGM"),
+    SFX_CLIP("Sound Effect")
 }
 
 @JsonClass(generateAdapter = true)
@@ -549,30 +669,15 @@ data class AudioTrackItem(
     val syncedCharacterId: String? = null,
     val volume: Float = 1.0f,
     val isBgm: Boolean = false,
+    val autoDuckingEnabled: Boolean = true,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val waveformPeaks: List<Float> = emptyList()
 )
 
-enum class TtsEngineMode(val label: String, val subtitle: String) {
-    DEVICE_OFFLINE("Device Offline TTS", "Built-in Android Hindi/English engine — works 100% offline"),
-    GEMINI_API("Gemini AI Voice TTS", "Uses your pasted Gemini API key for expressive Google neural speech"),
-    GOOGLE_CLOUD_TTS("Google Cloud TTS", "Uses your pasted Google Cloud API key (hi-IN-Wavenet / Neural2)"),
-    CUSTOM_API("Custom Connected API", "Uses any other API key & endpoint you paste and connect")
+enum class TtsEngineMode(val label: String) {
+    DEVICE_OFFLINE("Offline Speech (Hindi / English)")
 }
-
-@JsonClass(generateAdapter = true)
-data class CustomApiConnection(
-    val id: String,
-    val name: String,
-    val endpointUrl: String,
-    val apiKey: String,
-    val headerName: String = "Authorization",
-    val headerPrefix: String = "Bearer ",
-    val modelOrVoiceId: String = "",
-    val purpose: String = "TTS / Script / Media",
-    val lastTestStatus: String = "Not tested"
-)
 
 enum class ExportFormat(
     val title: String,
@@ -584,44 +689,44 @@ enum class ExportFormat(
         "MP4 Video (H.264 + AAC)",
         "mp4",
         "video/mp4",
-        "Universal hardware-encoded video compatible with VN, CapCut, KineMaster, YouTube & Reels"
+        "1080p hardware-encoded video with mixed audio"
     ),
     WEBM_VP8(
         "WebM Video (VP8)",
         "webm",
         "video/webm",
-        "Lightweight web-ready VP8 vector animation video"
+        "Lightweight VP8 vector animation video"
     ),
     PNG_SEQUENCE_ZIP(
         "PNG Frame Sequence (.zip)",
         "zip",
         "application/zip",
-        "Lossless individual 1080p frames for Premiere, After Effects, and Pro editors"
+        "Lossless individual 1080p PNG frames"
     ),
     PNG_SINGLE_FRAME(
-        "High-Res Frame Snapshot (.png)",
+        "Frame Snapshot (.png)",
         "png",
         "image/png",
-        "Exports current playhead frame as crisp 1080p PNG image"
+        "Current playhead frame as 1080p PNG"
     ),
     AUDIO_M4A_AAC(
-        "Mixed Audio Only (.m4a)",
+        "Mixed Audio (.m4a)",
         "m4a",
         "audio/mp4",
-        "Exports mixed Voiceover + BGM track in AAC format"
+        "Mixed Voiceover + BGM in AAC format"
     ),
     AUDIO_WAV_PCM(
-        "Lossless Audio Mix (.wav)",
+        "Lossless Audio (.wav)",
         "wav",
         "audio/wav",
-        "Uncompressed 44.1kHz PCM mix of Voiceover + BGM"
+        "Uncompressed 44.1kHz PCM audio mix"
     )
 }
 
 enum class TimelineSnapMode(val label: String) {
     FREE("FREE"),
     SNAP("SNAP"),
-    AUTO_ARRANGE("AUTO ARRANGE")
+    AUTO_ARRANGE("AUTO")
 }
 
 enum class TimelineLayerType(val label: String) {
@@ -648,6 +753,10 @@ data class StudioProject(
     val cameraPanX: Float = 0f,
     val cameraPanY: Float = 0f,
     val chromaKeyEnabled: Boolean = false,
+    val chromaKeyConfig: ChromaKeyConfig = ChromaKeyConfig(),
+    val colorGrading: ColorGradingConfig = ColorGradingConfig(),
+    val onionSkinEnabled: Boolean = false,
+    val cameraShakePreset: CameraShakePreset = CameraShakePreset.NONE,
     val spriteCharacters: List<SpriteCharacterLayer> = emptyList(),
     val characters: List<CharacterLayer> = emptyList(),
     val shapes: List<ShapeLayer> = emptyList(),
@@ -676,21 +785,4 @@ data class BuiltInPropItem(
     val name: String,
     val glyph: String,
     val category: String
-)
-
-data class OnlineMediaResult(
-    val id: String,
-    val title: String,
-    val creator: String,
-    val license: String,
-    val sourceProvider: String,
-    val previewUrl: String,
-    val downloadUrl: String,
-    val isAudio: Boolean,
-    val durationSec: Float = 0f,
-    val localCachedPath: String? = null,
-    val widthPx: Int = 0,
-    val heightPx: Int = 0,
-    val assetCategory: OnlineAssetCategory = OnlineAssetCategory.ALL,
-    val mimeType: String = "image/png"
 )

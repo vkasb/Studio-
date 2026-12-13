@@ -34,9 +34,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Remove
@@ -72,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.IkJointKind
 import com.example.engine.StudioStageRenderer
 import com.example.engine.TimelineAndCameraMath
 import com.example.model.StudioProject
@@ -94,6 +97,7 @@ import kotlin.math.sin
 private enum class StageGestureMode {
     TAP_MAYBE,
     PINCH_ZOOM,
+    DRAG_IK_JOINT,
     MOVE_OBJECT,
     RESIZE_OBJECT,
     ROTATE_OBJECT,
@@ -124,7 +128,11 @@ fun StudioStageCanvas(
     onResetCamera: () -> Unit,
     onToggleAspectRatio: () -> Unit,
     onToggleChromaKey: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    ikModeEnabled: Boolean = false,
+    onToggleIkMode: () -> Unit = {},
+    onToggleOnionSkin: () -> Unit = {},
+    onDragIkJoint: (IkJointKind, Float, Float) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -133,22 +141,30 @@ fun StudioStageCanvas(
     val selectedBounds = remember(project, selectedLayerId, playheadSec, animTimeSec) {
         StudioStageRenderer.getSelectedObjectBounds(project, selectedLayerId, playheadSec, animTimeSec)
     }
+    val ikHandles = remember(project, selectedLayerId, playheadSec, animTimeSec, ikModeEnabled) {
+        if (ikModeEnabled) StudioStageRenderer.getCharacterIkHandles(project, selectedLayerId, playheadSec, animTimeSec)
+        else emptyList()
+    }
 
     val curProject by rememberUpdatedState(project)
     val curSelectedLayerId by rememberUpdatedState(selectedLayerId)
     val curSelectedBounds by rememberUpdatedState(selectedBounds)
+    val curIkMode by rememberUpdatedState(ikModeEnabled)
+    val curIkHandles by rememberUpdatedState(ikHandles)
     val curHitTestAtPoint by rememberUpdatedState(hitTestAtPoint)
     val curOnTapStage by rememberUpdatedState(onTapStage)
     val curOnBeginTransform by rememberUpdatedState(onBeginStageTransform)
     val curOnDragLayer by rememberUpdatedState(onDragLayer)
     val curOnScaleLayer by rememberUpdatedState(onScaleLayer)
     val curOnRotateLayer by rememberUpdatedState(onRotateLayer)
+    val curOnDragIkJoint by rememberUpdatedState(onDragIkJoint)
     val curOnCameraPan by rememberUpdatedState(onCameraPan)
     val curOnCameraPinchPan by rememberUpdatedState(onCameraPinchPan)
 
     val rotStemPx = with(density) { 26.dp.toPx() }
     val cornerHitRadiusPx = with(density) { 26.dp.toPx() }
     val rotHitRadiusPx = with(density) { 28.dp.toPx() }
+    val ikHitRadiusPx = with(density) { 22.dp.toPx() }
 
     val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
     val recAlpha by pulseTransition.animateFloat(
@@ -164,7 +180,6 @@ fun StudioStageCanvas(
             .background(StudioVoid),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Slim Control Strip ABOVE the canvas (Editing View camera controls + Aspect + Chroma)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -186,19 +201,45 @@ fun StudioStageCanvas(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AspectRatio,
-                        contentDescription = "Aspect Ratio",
-                        tint = CyanSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Icon(Icons.Default.AspectRatio, contentDescription = "Aspect Ratio", tint = CyanSecondary, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = project.aspectRatio.shortLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text(project.aspectRatio.shortLabel, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Surface(
+                color = if (ikModeEnabled) CyanSecondary else Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (ikModeEnabled) Color.White else StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onToggleIkMode)
+                    .testTag("toggle_ik_bones_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.AccessibilityNew, contentDescription = "IK Bones", tint = if (ikModeEnabled) Color.Black else CyanSecondary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("IK Bones", style = MaterialTheme.typography.labelSmall, color = if (ikModeEnabled) Color.Black else Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Surface(
+                color = if (project.onionSkinEnabled) AmberTertiary else Color(0xFF1D2234),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (project.onionSkinEnabled) Color.White else StudioBorder),
+                modifier = Modifier
+                    .clickable(onClick = onToggleOnionSkin)
+                    .testTag("toggle_onion_skin_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.FilterNone, contentDescription = "Onion Skin", tint = if (project.onionSkinEnabled) Color.Black else AmberTertiary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Onion", style = MaterialTheme.typography.labelSmall, color = if (project.onionSkinEnabled) Color.Black else TextSecondary, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -214,127 +255,45 @@ fun StudioStageCanvas(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = "Chroma Key Green Screen",
-                        tint = if (project.chromaKeyEnabled) Color.Black else EmeraldSuccess,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Icon(Icons.Default.Layers, contentDescription = "Chroma Key", tint = if (project.chromaKeyEnabled) Color.Black else EmeraldSuccess, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (project.chromaKeyEnabled) "Chroma ON" else "Chroma",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (project.chromaKeyEnabled) Color.Black else TextSecondary,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text(if (project.chromaKeyEnabled) "Chroma ON" else "Chroma", style = MaterialTheme.typography.labelSmall, color = if (project.chromaKeyEnabled) Color.Black else TextSecondary, fontWeight = FontWeight.Medium)
                 }
             }
 
             if (isRecordingActivity) {
-                Surface(
-                    color = CrimsonError,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.alpha(recAlpha)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                        )
+                Surface(color = CrimsonError, shape = RoundedCornerShape(8.dp), modifier = Modifier.alpha(recAlpha)) {
+                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color.White))
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "REC LIVE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+                        Text("REC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
 
-            // Editing Preview Camera Controls (- / 100% / + / Fit / Fine Slider)
-            Surface(
-                color = Color(0xFF1D2234),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, StudioBorder)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCameraZoomOut)
-                            .testTag("camera_zoom_out_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Remove,
-                            contentDescription = "Camera Zoom Out",
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
-                        )
+            Surface(color = Color(0xFF1D2234), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, StudioBorder)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)) {
+                    Box(modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onCameraZoomOut).testTag("camera_zoom_out_btn"), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Remove, contentDescription = "Camera Zoom Out", tint = Color.White, modifier = Modifier.size(15.dp))
                     }
                     Text(
                         text = "${(project.cameraZoom * 100f).roundToInt()}%",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = CyanSecondary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCameraZoom100)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("camera_zoom_100_btn")
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCameraZoom100).padding(horizontal = 6.dp, vertical = 2.dp).testTag("camera_zoom_100_btn")
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCameraZoomIn)
-                            .testTag("camera_zoom_in_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Camera Zoom In",
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
-                        )
+                    Box(modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onCameraZoomIn).testTag("camera_zoom_in_btn"), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, contentDescription = "Camera Zoom In", tint = Color.White, modifier = Modifier.size(15.dp))
                     }
                 }
             }
 
-            Surface(
-                color = Color(0xFF1D2234),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, StudioBorder),
-                modifier = Modifier
-                    .clickable(onClick = onCameraFit)
-                    .testTag("camera_fit_btn")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FitScreen,
-                        contentDescription = "Fit Stage View",
-                        tint = EmeraldSuccess,
-                        modifier = Modifier.size(14.dp)
-                    )
+            Surface(color = Color(0xFF1D2234), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, StudioBorder), modifier = Modifier.clickable(onClick = onCameraFit).testTag("camera_fit_btn")) {
+                Row(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.FitScreen, contentDescription = "Fit Stage View", tint = EmeraldSuccess, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "Fit",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
+                    Text("Fit", style = MaterialTheme.typography.labelSmall, color = Color.White)
                 }
             }
 
@@ -342,20 +301,10 @@ fun StudioStageCanvas(
                 color = if (showCameraControls) CoralPrimary else Color(0xFF1D2234),
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, StudioBorder),
-                modifier = Modifier
-                    .clickable { showCameraControls = !showCameraControls }
-                    .testTag("toggle_camera_controls_btn")
+                modifier = Modifier.clickable { showCameraControls = !showCameraControls }.testTag("toggle_camera_controls_btn")
             ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Camera Zoom Slider",
-                        tint = if (showCameraControls) Color.Black else Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
+                Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Tune, contentDescription = "Camera Zoom Slider", tint = if (showCameraControls) Color.Black else Color.White, modifier = Modifier.size(14.dp))
                 }
             }
         }
@@ -364,45 +313,22 @@ fun StudioStageCanvas(
             Surface(
                 color = StudioSurfaceElevated,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Preview ${String.format("%.2fx", project.cameraZoom)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CyanSecondary
-                    )
+                    Text("${String.format("%.2fx", project.cameraZoom)}", style = MaterialTheme.typography.labelSmall, color = CyanSecondary)
                     Slider(
                         value = project.cameraZoom.coerceIn(0.4f, 4.0f),
                         onValueChange = onCameraZoomChange,
                         valueRange = 0.4f..4.0f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = EmeraldSuccess,
-                            activeTrackColor = EmeraldSuccess
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                            .height(26.dp)
-                            .testTag("camera_zoom_slider")
+                        colors = SliderDefaults.colors(thumbColor = EmeraldSuccess, activeTrackColor = EmeraldSuccess),
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(26.dp).testTag("camera_zoom_slider")
                     )
-                    IconButton(
-                        onClick = onResetCamera,
-                        modifier = Modifier.size(34.dp).testTag("reset_camera_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CenterFocusStrong,
-                            contentDescription = "Reset Camera",
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
-                        )
+                    IconButton(onClick = onResetCamera, modifier = Modifier.size(34.dp).testTag("reset_camera_btn")) {
+                        Icon(Icons.Default.CenterFocusStrong, contentDescription = "Reset Camera", tint = Color.White, modifier = Modifier.size(17.dp))
                     }
                 }
             }
@@ -418,13 +344,9 @@ fun StudioStageCanvas(
             val targetRatio = project.aspectRatio.widthPx.toFloat() / project.aspectRatio.heightPx.toFloat()
             val availRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
             val stageMod = if (availRatio > targetRatio) {
-                Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(targetRatio)
+                Modifier.fillMaxHeight().aspectRatio(targetRatio)
             } else {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(targetRatio)
+                Modifier.fillMaxWidth().aspectRatio(targetRatio)
             }
 
             Box(
@@ -448,6 +370,7 @@ fun StudioStageCanvas(
                             var mode = StageGestureMode.TAP_MAYBE
                             val downPos = down.position
 
+                            var activeIkKind: IkJointKind? = null
                             var transformCenter = Offset.Zero
                             var startDist = 1f
                             var baseScale = 1f
@@ -482,25 +405,49 @@ fun StudioStageCanvas(
                             if (currentEvent.changes.count { it.pressed } >= 2) {
                                 mode = StageGestureMode.PINCH_ZOOM
                             } else if (initialBounds != null && !initialBounds.isLocked) {
-                                val (center, handles) = computeHandles(initialBounds, curProject)
-                                val rotKnob = handles.last()
-                                val corners = handles.take(4)
-                                when {
-                                    hypot(downPos.x - rotKnob.x, downPos.y - rotKnob.y) <= rotHitRadiusPx -> {
-                                        mode = StageGestureMode.ROTATE_OBJECT
-                                        transformCenter = center
-                                        startAngleRad = atan2((downPos.y - center.y).toDouble(), (downPos.x - center.x).toDouble())
-                                        baseRotationDeg = initialBounds.rotationDeg
-                                        curOnBeginTransform()
-                                        down.consume()
+                                val p = curProject
+                                // 1. Check IK bone handles first if IK mode is active
+                                if (curIkMode && curIkHandles.isNotEmpty()) {
+                                    val hitJoint = curIkHandles.minByOrNull { joint ->
+                                        val (jx, jy) = TimelineAndCameraMath.stageNormToScreen(
+                                            joint.stageXNorm, joint.stageYNorm, w, h, p.cameraZoom, p.cameraPanX, p.cameraPanY
+                                        )
+                                        hypot(downPos.x - jx, downPos.y - jy)
                                     }
-                                    corners.any { c -> hypot(downPos.x - c.x, downPos.y - c.y) <= cornerHitRadiusPx } -> {
-                                        mode = StageGestureMode.RESIZE_OBJECT
-                                        transformCenter = center
-                                        startDist = hypot(downPos.x - center.x, downPos.y - center.y).coerceAtLeast(12f)
-                                        baseScale = initialBounds.currentScale
-                                        curOnBeginTransform()
-                                        down.consume()
+                                    if (hitJoint != null) {
+                                        val (jx, jy) = TimelineAndCameraMath.stageNormToScreen(
+                                            hitJoint.stageXNorm, hitJoint.stageYNorm, w, h, p.cameraZoom, p.cameraPanX, p.cameraPanY
+                                        )
+                                        if (hypot(downPos.x - jx, downPos.y - jy) <= ikHitRadiusPx) {
+                                            mode = StageGestureMode.DRAG_IK_JOINT
+                                            activeIkKind = hitJoint.kind
+                                            curOnBeginTransform()
+                                            down.consume()
+                                        }
+                                    }
+                                }
+                                // 2. Corner resize / Rotate handles
+                                if (mode == StageGestureMode.TAP_MAYBE) {
+                                    val (center, handles) = computeHandles(initialBounds, p)
+                                    val rotKnob = handles.last()
+                                    val corners = handles.take(4)
+                                    when {
+                                        hypot(downPos.x - rotKnob.x, downPos.y - rotKnob.y) <= rotHitRadiusPx -> {
+                                            mode = StageGestureMode.ROTATE_OBJECT
+                                            transformCenter = center
+                                            startAngleRad = atan2((downPos.y - center.y).toDouble(), (downPos.x - center.x).toDouble())
+                                            baseRotationDeg = initialBounds.rotationDeg
+                                            curOnBeginTransform()
+                                            down.consume()
+                                        }
+                                        corners.any { c -> hypot(downPos.x - c.x, downPos.y - c.y) <= cornerHitRadiusPx } -> {
+                                            mode = StageGestureMode.RESIZE_OBJECT
+                                            transformCenter = center
+                                            startDist = hypot(downPos.x - center.x, downPos.y - center.y).coerceAtLeast(12f)
+                                            baseScale = initialBounds.currentScale
+                                            curOnBeginTransform()
+                                            down.consume()
+                                        }
                                     }
                                 }
                             }
@@ -519,7 +466,6 @@ fun StudioStageCanvas(
                                     break
                                 }
 
-                                // 2+ fingers ALWAYS triggers Centroid Pinch Zoom + Camera Pan (never blocked by selected object!)
                                 if (pressed.size >= 2) {
                                     mode = StageGestureMode.PINCH_ZOOM
                                     val zoomChange = event.calculateZoom()
@@ -543,10 +489,7 @@ fun StudioStageCanvas(
                                     continue
                                 }
 
-                                if (mode == StageGestureMode.PINCH_ZOOM) {
-                                    // Wait until second/last finger lifts cleanly
-                                    continue
-                                }
+                                if (mode == StageGestureMode.PINCH_ZOOM) continue
 
                                 val active = pressed.first()
                                 when (mode) {
@@ -575,6 +518,14 @@ fun StudioStageCanvas(
                                             }
                                             active.consume()
                                         }
+                                    }
+                                    StageGestureMode.DRAG_IK_JOINT -> {
+                                        val delta = active.positionChange()
+                                        val p = curProject
+                                        activeIkKind?.let { kind ->
+                                            curOnDragIkJoint(kind, delta.x / (w * p.cameraZoom), delta.y / (h * p.cameraZoom))
+                                        }
+                                        active.consume()
                                     }
                                     StageGestureMode.MOVE_OBJECT -> {
                                         val delta = active.positionChange()
@@ -610,7 +561,6 @@ fun StudioStageCanvas(
                     }
                     .testTag("studio_stage_canvas")
             ) {
-                // Main Stage Canvas (renders layers + preview camera zoom/pan)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
                         StudioStageRenderer.renderFrame(
@@ -629,7 +579,6 @@ fun StudioStageCanvas(
                     }
                 }
 
-                // Interactive Selection Overlay Canvas: Rotated Bounding Box, 4 Corner Resize Handles, Top Rotation Handle
                 val bounds = selectedBounds
                 if (bounds != null) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -661,36 +610,55 @@ fun StudioStageCanvas(
                         }
 
                         val boxColor = if (bounds.isLocked) AmberTertiary else Color.White
-                        drawPath(
-                            path = borderPath,
-                            color = boxColor,
-                            style = Stroke(width = 2.dp.toPx())
-                        )
+                        drawPath(path = borderPath, color = boxColor, style = Stroke(width = 2.dp.toPx()))
 
                         if (!bounds.isLocked) {
                             val topMid = pt(0f, -hh)
                             val rotKnob = pt(0f, -hh - rotStemPx)
-                            drawLine(
-                                color = CyanSecondary,
-                                start = topMid,
-                                end = rotKnob,
-                                strokeWidth = 2.dp.toPx()
-                            )
-                            drawCircle(
-                                color = Color.White,
-                                radius = 9.dp.toPx(),
-                                center = rotKnob
-                            )
-                            drawCircle(
-                                color = CyanSecondary,
-                                radius = 6.5.dp.toPx(),
-                                center = rotKnob
-                            )
+                            drawLine(color = CyanSecondary, start = topMid, end = rotKnob, strokeWidth = 2.dp.toPx())
+                            drawCircle(color = Color.White, radius = 9.dp.toPx(), center = rotKnob)
+                            drawCircle(color = CyanSecondary, radius = 6.5.dp.toPx(), center = rotKnob)
 
                             val cornerR = 6.5.dp.toPx()
                             listOf(tl, tr, br, bl).forEach { corner ->
                                 drawCircle(color = CyanSecondary, radius = cornerR + 1.5.dp.toPx(), center = corner)
                                 drawCircle(color = Color.White, radius = cornerR, center = corner)
+                            }
+                        }
+
+                        // Interactive IK Skeleton Bone Handles when enabled
+                        if (ikModeEnabled && ikHandles.isNotEmpty() && !bounds.isLocked) {
+                            val ptMap = ikHandles.associate { joint ->
+                                val (jx, jy) = TimelineAndCameraMath.stageNormToScreen(
+                                    joint.stageXNorm, joint.stageYNorm,
+                                    size.width, size.height,
+                                    project.cameraZoom, project.cameraPanX, project.cameraPanY
+                                )
+                                joint.kind to Offset(jx, jy)
+                            }
+                            fun drawBoneLine(a: IkJointKind, b: IkJointKind) {
+                                val p1 = ptMap[a] ?: return
+                                val p2 = ptMap[b] ?: return
+                                drawLine(color = CyanSecondary.copy(alpha = 0.85f), start = p1, end = p2, strokeWidth = 2.5.dp.toPx())
+                            }
+                            drawBoneLine(IkJointKind.HEAD, IkJointKind.TORSO)
+                            drawBoneLine(IkJointKind.TORSO, IkJointKind.LEFT_ELBOW)
+                            drawBoneLine(IkJointKind.LEFT_ELBOW, IkJointKind.LEFT_HAND)
+                            drawBoneLine(IkJointKind.TORSO, IkJointKind.RIGHT_ELBOW)
+                            drawBoneLine(IkJointKind.RIGHT_ELBOW, IkJointKind.RIGHT_HAND)
+                            drawBoneLine(IkJointKind.TORSO, IkJointKind.LEFT_KNEE)
+                            drawBoneLine(IkJointKind.LEFT_KNEE, IkJointKind.LEFT_FOOT)
+                            drawBoneLine(IkJointKind.TORSO, IkJointKind.RIGHT_KNEE)
+                            drawBoneLine(IkJointKind.RIGHT_KNEE, IkJointKind.RIGHT_FOOT)
+
+                            ptMap.forEach { (kind, pos) ->
+                                val dotColor = when (kind) {
+                                    IkJointKind.HEAD -> AmberTertiary
+                                    IkJointKind.TORSO -> EmeraldSuccess
+                                    else -> CyanSecondary
+                                }
+                                drawCircle(color = Color.Black.copy(alpha = 0.7f), radius = 7.dp.toPx(), center = pos)
+                                drawCircle(color = dotColor, radius = 5.2.dp.toPx(), center = pos)
                             }
                         }
                     }

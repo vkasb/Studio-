@@ -122,6 +122,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     val selectedLayerId by vm.selectedLayerId.collectAsStateWithLifecycle()
     val ikModeEnabled by vm.ikModeEnabled.collectAsStateWithLifecycle()
     val keyframeTarget by vm.keyframeEditTarget.collectAsStateWithLifecycle()
+    val activeTransitionJunction by vm.activeTransitionJunction.collectAsStateWithLifecycle()
     val activeSheet by vm.activeSheet.collectAsStateWithLifecycle()
     val audioAmplitude by vm.audioAmplitude.collectAsStateWithLifecycle()
     val studioSettings by vm.studioSettings.collectAsStateWithLifecycle()
@@ -539,6 +540,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onAddToLayer = ::handleAddToLayer,
                             onInsertFramesAtPlayhead = vm::insertFramesAtPlayhead,
                             onDeleteFramesAtPlayhead = vm::deleteFramesAtPlayhead,
+                            onSelectTransitionJunction = { l, r, isBg ->
+                                vm.selectTransitionJunction(l, r, isBg)
+                                requestedBottomTool = BottomEditorTool.TRANSITION
+                            },
                             modifier = Modifier.weight(0.95f)
                         )
                         BottomEditorToolbar(
@@ -594,7 +599,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onDeleteKeyframeAtPlayhead = vm::deleteKeyframeAtPlayhead,
                             onToggleKeyframeParentAttach = vm::toggleKeyframeParentAttachedAtPlayhead,
                             onAttachPropToCharacter = vm::attachPropToCharacterBone,
-                            onSetSpriteRigMode = vm::setSpriteRigMode
+                            onSetSpriteRigMode = vm::setSpriteRigMode,
+                            activeTransitionJunction = activeTransitionJunction,
+                            onApplyMiddleTransition = vm::applyMiddleTransition,
+                            onTrimLeftToPlayhead = vm::trimSelectedLeftToPlayhead,
+                            onTrimRightToPlayhead = vm::trimSelectedRightToPlayhead
                         )
                     }
 
@@ -695,6 +704,10 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onAddToLayer = ::handleAddToLayer,
                         onInsertFramesAtPlayhead = vm::insertFramesAtPlayhead,
                         onDeleteFramesAtPlayhead = vm::deleteFramesAtPlayhead,
+                        onSelectTransitionJunction = { l, r, isBg ->
+                            vm.selectTransitionJunction(l, r, isBg)
+                            requestedBottomTool = BottomEditorTool.TRANSITION
+                        },
                         modifier = Modifier.weight(0.95f)
                     )
                     BottomEditorToolbar(
@@ -750,7 +763,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onDeleteKeyframeAtPlayhead = vm::deleteKeyframeAtPlayhead,
                         onToggleKeyframeParentAttach = vm::toggleKeyframeParentAttachedAtPlayhead,
                         onAttachPropToCharacter = vm::attachPropToCharacterBone,
-                        onSetSpriteRigMode = vm::setSpriteRigMode
+                        onSetSpriteRigMode = vm::setSpriteRigMode,
+                        activeTransitionJunction = activeTransitionJunction,
+                        onApplyMiddleTransition = vm::applyMiddleTransition,
+                        onTrimLeftToPlayhead = vm::trimSelectedLeftToPlayhead,
+                        onTrimRightToPlayhead = vm::trimSelectedRightToPlayhead
                     )
                 }
 

@@ -156,7 +156,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.KeyframeEditTarget
 import com.example.viewmodel.StudioSheetTab
+import com.example.viewmodel.TransitionJunctionSelection
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -292,6 +294,10 @@ fun BottomEditorToolbar(
     onToggleKeyframeParentAttach: () -> Unit = {},
     onAttachPropToCharacter: (String, String?, BoneAttachmentTarget) -> Unit = { _, _, _ -> },
     onSetSpriteRigMode: (String, PngRigMode) -> Unit = { _, _ -> },
+    activeTransitionJunction: TransitionJunctionSelection? = null,
+    onApplyMiddleTransition: (String, String, Boolean, SceneTransitionType, Float) -> Unit = { _, _, _, _, _ -> },
+    onTrimLeftToPlayhead: () -> Unit = {},
+    onTrimRightToPlayhead: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedSprite = remember(project.spriteCharacters, selectedLayerId) {
@@ -400,6 +406,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
                 BottomEditorTool.KEYFRAMES,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.RIG_JOINTS,
                 BottomEditorTool.PARENT_LINK,
@@ -427,6 +434,7 @@ fun BottomEditorToolbar(
                 BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
                 BottomEditorTool.KEYFRAMES,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.PARENT_LINK,
                 BottomEditorTool.POSITION_MOVE,
@@ -450,6 +458,7 @@ fun BottomEditorToolbar(
             )
             selectedVideo != null -> listOf(
                 BottomEditorTool.KEYFRAMES,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.TRIM,
                 BottomEditorTool.REVERSE,
                 BottomEditorTool.SPEED,
@@ -477,6 +486,7 @@ fun BottomEditorToolbar(
             selectedProp != null -> buildList {
                 add(BottomEditorTool.PARENT_LINK)
                 add(BottomEditorTool.KEYFRAMES)
+                add(BottomEditorTool.TRANSITION)
                 add(BottomEditorTool.POSITION_MOVE)
                 add(BottomEditorTool.EASING)
                 add(BottomEditorTool.SCALE)
@@ -501,6 +511,7 @@ fun BottomEditorToolbar(
             }
             selectedShape != null -> listOf(
                 BottomEditorTool.KEYFRAMES,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.COLOR_FILL,
                 BottomEditorTool.POSITION_MOVE,
                 BottomEditorTool.EASING,
@@ -532,6 +543,7 @@ fun BottomEditorToolbar(
             )
             selectedText != null -> listOf(
                 BottomEditorTool.EDIT_PRIMARY,
+                BottomEditorTool.TRANSITION,
                 BottomEditorTool.TEXT_BUBBLE,
                 BottomEditorTool.FONT,
                 BottomEditorTool.FONT_SIZE,
@@ -656,7 +668,11 @@ fun BottomEditorToolbar(
                 onDeleteKeyframeAtPlayhead = onDeleteKeyframeAtPlayhead,
                 onToggleKeyframeParentAttach = onToggleKeyframeParentAttach,
                 onAttachPropToCharacter = onAttachPropToCharacter,
-                onSetSpriteRigMode = onSetSpriteRigMode
+                onSetSpriteRigMode = onSetSpriteRigMode,
+                activeTransitionJunction = activeTransitionJunction,
+                onApplyMiddleTransition = onApplyMiddleTransition,
+                onTrimLeftToPlayhead = onTrimLeftToPlayhead,
+                onTrimRightToPlayhead = onTrimRightToPlayhead
             )
         }
 
@@ -906,7 +922,11 @@ private fun InlineBottomParameterTray(
     onDeleteKeyframeAtPlayhead: () -> Unit,
     onToggleKeyframeParentAttach: () -> Unit,
     onAttachPropToCharacter: (String, String?, BoneAttachmentTarget) -> Unit,
-    onSetSpriteRigMode: (String, PngRigMode) -> Unit
+    onSetSpriteRigMode: (String, PngRigMode) -> Unit,
+    activeTransitionJunction: TransitionJunctionSelection?,
+    onApplyMiddleTransition: (String, String, Boolean, SceneTransitionType, Float) -> Unit,
+    onTrimLeftToPlayhead: () -> Unit,
+    onTrimRightToPlayhead: () -> Unit
 ) {
     Surface(
         color = Color(0xFF191E2F),
@@ -1554,6 +1574,25 @@ private fun InlineBottomParameterTray(
                 }
 
                 BottomEditorTool.TRIM -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onTrimLeftToPlayhead,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.weight(1f).height(34.dp).testTag("trim_left_playhead_btn")
+                        ) {
+                            Text("|← Trim Left", fontSize = 11.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onTrimRightToPlayhead,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.weight(1f).height(34.dp).testTag("trim_right_playhead_btn")
+                        ) {
+                            Text("Trim Right →|", fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
                     if (selectedVideo != null) {
                         val maxSrc = selectedVideo.sourceDurationSec.coerceAtLeast(1f)
                         CompactSlider("Source Trim Start ${String.format("%.1fs", selectedVideo.trimStartSec)}", selectedVideo.trimStartSec, 0f..(maxSrc - 0.4f).coerceAtLeast(0.1f)) { ts ->
@@ -1768,6 +1807,25 @@ private fun InlineBottomParameterTray(
                         ?: 5f
                     val curDur = (end - start).coerceAtLeast(0.5f)
                     if (clipId != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onTrimLeftToPlayhead,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(34.dp).testTag("dur_trim_left_btn")
+                            ) {
+                                Text("|← Trim Left", fontSize = 11.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onTrimRightToPlayhead,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(34.dp).testTag("dur_trim_right_btn")
+                            ) {
+                                Text("Trim Right →|", fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
                         CompactSlider("Clip Duration: ${String.format("%.1fs", curDur)}", curDur, 0.5f..180f) { newDur ->
                             onResizeClipRight(clipId, start + newDur)
                         }
@@ -2011,6 +2069,23 @@ private fun InlineBottomParameterTray(
 
                 BottomEditorTool.TRANSITION -> {
                     if (selectedScene != null) {
+                        val junction = activeTransitionJunction?.takeIf {
+                            it.isBackground && it.rightClipId == selectedScene.id
+                        } ?: remember(project.sceneKeyframes, selectedScene.id) {
+                            val sorted = project.sceneKeyframes.sortedBy { it.timestampSec }
+                            val idx = sorted.indexOfFirst { it.id == selectedScene.id }
+                            if (idx > 0 && abs((sorted[idx - 1].timestampSec + sorted[idx - 1].durationSec) - selectedScene.timestampSec) <= 0.45f) {
+                                TransitionJunctionSelection(sorted[idx - 1].id, selectedScene.id, isBackground = true)
+                            } else null
+                        }
+                        if (junction != null) {
+                            Text(
+                                text = "Middle Junction (BG Cut)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2018,16 +2093,168 @@ private fun InlineBottomParameterTray(
                             SceneTransitionType.entries.forEach { tr ->
                                 FilterChip(
                                     selected = selectedScene.transition == tr,
-                                    onClick = { onUpdateSceneKeyframe(selectedScene.id) { it.copy(transition = tr) } },
-                                    label = { Text(tr.label, style = MaterialTheme.typography.labelSmall) }
+                                    onClick = {
+                                        if (junction != null) {
+                                            onApplyMiddleTransition(junction.leftClipId, junction.rightClipId, true, tr, selectedScene.transitionDurationSec)
+                                        } else {
+                                            onUpdateSceneKeyframe(selectedScene.id) { it.copy(transition = tr) }
+                                        }
+                                    },
+                                    label = { Text(tr.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("tr_chip_${tr.name.lowercase()}")
                                 )
                             }
                         }
-                        CompactSlider("Duration ${String.format("%.2fs", selectedScene.transitionDurationSec)}", selectedScene.transitionDurationSec, 0.1f..2.5f) {
-                            onUpdateSceneKeyframe(selectedScene.id) { sc -> sc.copy(transitionDurationSec = it) }
+                        CompactSlider("Duration ${String.format("%.2fs", selectedScene.transitionDurationSec)}", selectedScene.transitionDurationSec, 0.15f..2.0f) { d ->
+                            if (junction != null) {
+                                onApplyMiddleTransition(junction.leftClipId, junction.rightClipId, true, selectedScene.transition, d)
+                            } else {
+                                onUpdateSceneKeyframe(selectedScene.id) { sc -> sc.copy(transitionDurationSec = d) }
+                            }
                         }
                         CompactSlider("Parallax ${String.format("%.1fx", selectedScene.parallaxFactor)}", selectedScene.parallaxFactor, 0f..1.5f) {
                             onUpdateSceneKeyframe(selectedScene.id) { sc -> sc.copy(parallaxFactor = it) }
+                        }
+                    } else {
+                        val fgId = selectedSprite?.id ?: selectedChar?.id ?: selectedVideo?.id ?: selectedProp?.id ?: selectedShape?.id ?: selectedText?.id
+                        val curIn = selectedSprite?.inTransition ?: selectedChar?.inTransition ?: selectedVideo?.inTransition ?: selectedProp?.inTransition ?: selectedShape?.inTransition ?: selectedText?.inTransition ?: SceneTransitionType.NONE
+                        val curOut = selectedSprite?.outTransition ?: selectedChar?.outTransition ?: selectedVideo?.outTransition ?: selectedProp?.outTransition ?: selectedShape?.outTransition ?: selectedText?.outTransition ?: SceneTransitionType.NONE
+                        val curDur = selectedSprite?.transitionDurationSec ?: selectedChar?.transitionDurationSec ?: selectedVideo?.transitionDurationSec ?: selectedProp?.transitionDurationSec ?: selectedShape?.transitionDurationSec ?: selectedText?.transitionDurationSec ?: 0.5f
+
+                        val fgJunction = activeTransitionJunction?.takeIf { !it.isBackground && (it.rightClipId == fgId || it.leftClipId == fgId) }
+                            ?: remember(project, fgId) {
+                                fun findAdjacent(spans: List<Triple<String, Float, Float>>): TransitionJunctionSelection? {
+                                    val sorted = spans.sortedBy { it.second }
+                                    val idx = sorted.indexOfFirst { it.first == fgId }
+                                    if (idx > 0 && abs(sorted[idx].second - sorted[idx - 1].third) <= 0.45f) {
+                                        return TransitionJunctionSelection(sorted[idx - 1].first, sorted[idx].first, isBackground = false)
+                                    }
+                                    if (idx in 0 until sorted.lastIndex && abs(sorted[idx + 1].second - sorted[idx].third) <= 0.45f) {
+                                        return TransitionJunctionSelection(sorted[idx].first, sorted[idx + 1].first, isBackground = false)
+                                    }
+                                    return null
+                                }
+                                when {
+                                    selectedSprite != null -> findAdjacent(project.spriteCharacters.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    selectedChar != null -> findAdjacent(project.characters.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    selectedVideo != null -> findAdjacent(project.videos.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    selectedProp != null -> findAdjacent(project.props.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    selectedShape != null -> findAdjacent(project.shapes.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    selectedText != null -> findAdjacent(project.textOverlays.map { Triple(it.id, it.startTimeSec, it.endTimeSec) })
+                                    else -> null
+                                }
+                            }
+
+                        var trMode by remember(fgId, fgJunction) {
+                            mutableStateOf(if (fgJunction != null) "MIDDLE" else "IN")
+                        }
+                        if (fgJunction == null && trMode == "MIDDLE") trMode = "IN"
+
+                        fun applyInOut(transition: SceneTransitionType?, newDur: Float?) {
+                            when {
+                                selectedSprite != null -> onUpdateSprite { sp ->
+                                    sp.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else sp.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else sp.outTransition,
+                                        transitionDurationSec = newDur ?: sp.transitionDurationSec
+                                    )
+                                }
+                                selectedChar != null -> onUpdateCharacter { ch ->
+                                    ch.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else ch.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else ch.outTransition,
+                                        transitionDurationSec = newDur ?: ch.transitionDurationSec
+                                    )
+                                }
+                                selectedVideo != null -> onUpdateVideo { vid ->
+                                    vid.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else vid.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else vid.outTransition,
+                                        transitionDurationSec = newDur ?: vid.transitionDurationSec
+                                    )
+                                }
+                                selectedProp != null -> onUpdateProp { pr ->
+                                    pr.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else pr.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else pr.outTransition,
+                                        transitionDurationSec = newDur ?: pr.transitionDurationSec
+                                    )
+                                }
+                                selectedShape != null -> onUpdateShape { sh ->
+                                    sh.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else sh.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else sh.outTransition,
+                                        transitionDurationSec = newDur ?: sh.transitionDurationSec
+                                    )
+                                }
+                                selectedText != null -> onUpdateTextOverlay(selectedText.id) { tx ->
+                                    tx.copy(
+                                        inTransition = if (trMode == "IN" && transition != null) transition else tx.inTransition,
+                                        outTransition = if (trMode == "OUT" && transition != null) transition else tx.outTransition,
+                                        transitionDurationSec = newDur ?: tx.transitionDurationSec
+                                    )
+                                }
+                            }
+                        }
+
+                        if (fgId != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (fgJunction != null) {
+                                    FilterChip(
+                                        selected = trMode == "MIDDLE",
+                                        onClick = { trMode = "MIDDLE" },
+                                        label = { Text("Middle", fontSize = 10.sp) },
+                                        modifier = Modifier.testTag("tr_mode_middle")
+                                    )
+                                }
+                                FilterChip(
+                                    selected = trMode == "IN",
+                                    onClick = { trMode = "IN" },
+                                    label = { Text("In", fontSize = 10.sp) },
+                                    modifier = Modifier.testTag("tr_mode_in")
+                                )
+                                FilterChip(
+                                    selected = trMode == "OUT",
+                                    onClick = { trMode = "OUT" },
+                                    label = { Text("Out", fontSize = 10.sp) },
+                                    modifier = Modifier.testTag("tr_mode_out")
+                                )
+                            }
+                            val activeTr = when (trMode) {
+                                "MIDDLE" -> if (fgJunction?.leftClipId == fgId) curOut else curIn
+                                "OUT" -> curOut
+                                else -> curIn
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SceneTransitionType.entries.forEach { tr ->
+                                    FilterChip(
+                                        selected = activeTr == tr,
+                                        onClick = {
+                                            if (trMode == "MIDDLE" && fgJunction != null) {
+                                                onApplyMiddleTransition(fgJunction.leftClipId, fgJunction.rightClipId, false, tr, curDur)
+                                            } else {
+                                                applyInOut(tr, null)
+                                            }
+                                        },
+                                        label = { Text(tr.label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("tr_chip_${tr.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            CompactSlider("Duration ${String.format("%.2fs", curDur)}", curDur, 0.15f..2.0f) { d ->
+                                if (trMode == "MIDDLE" && fgJunction != null) {
+                                    onApplyMiddleTransition(fgJunction.leftClipId, fgJunction.rightClipId, false, activeTr, d)
+                                } else {
+                                    applyInOut(null, d)
+                                }
+                            }
                         }
                     }
                 }

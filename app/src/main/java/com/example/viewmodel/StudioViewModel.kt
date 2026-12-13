@@ -48,6 +48,7 @@ import com.example.model.ProjectCategory
 import com.example.model.PropLayer
 import com.example.model.PropSourceType
 import com.example.model.SceneKeyframe
+import com.example.model.SceneTransitionType
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
 import com.example.model.StageBgPreset
@@ -96,6 +97,12 @@ enum class SelectedLayerTool {
     BLENDING_OPACITY,
     TIMING_KEYFRAMES
 }
+
+data class TransitionJunctionSelection(
+    val leftClipId: String,
+    val rightClipId: String,
+    val isBackground: Boolean
+)
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -171,6 +178,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _keyframeEditTarget = MutableStateFlow(KeyframeEditTarget.START_POS)
     val keyframeEditTarget: StateFlow<KeyframeEditTarget> = _keyframeEditTarget.asStateFlow()
+
+    private val _activeTransitionJunction = MutableStateFlow<TransitionJunctionSelection?>(null)
+    val activeTransitionJunction: StateFlow<TransitionJunctionSelection?> = _activeTransitionJunction.asStateFlow()
 
     private val _activeSheet = MutableStateFlow(StudioSheetTab.NONE)
     val activeSheet: StateFlow<StudioSheetTab> = _activeSheet.asStateFlow()
@@ -261,7 +271,93 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectLayer(id: String?) {
         _selectedLayerId.value = id
+        val j = _activeTransitionJunction.value
+        if (j != null && id != j.rightClipId && id != j.leftClipId) {
+            _activeTransitionJunction.value = null
+        }
         if (id == null) _selectedLayerTool.value = SelectedLayerTool.NONE
+    }
+
+    fun selectTransitionJunction(leftClipId: String, rightClipId: String, isBackground: Boolean) {
+        _activeTransitionJunction.value = TransitionJunctionSelection(leftClipId, rightClipId, isBackground)
+        selectLayer(rightClipId)
+    }
+
+    fun applyMiddleTransition(
+        leftClipId: String,
+        rightClipId: String,
+        isBackground: Boolean,
+        transition: SceneTransitionType,
+        durationSec: Float
+    ) {
+        val dur = durationSec.coerceIn(0.15f, 2.5f)
+        updateProject(recordUndo = true) { p ->
+            if (isBackground) {
+                val left = p.sceneKeyframes.firstOrNull { it.id == leftClipId }
+                val leftEnd = left?.let { it.timestampSec + it.durationSec }
+                p.copy(
+                    sceneKeyframes = p.sceneKeyframes.map { sc ->
+                        if (sc.id != rightClipId) sc
+                        else {
+                            val oldEnd = sc.timestampSec + sc.durationSec
+                            val snappedStart = if (leftEnd != null && abs(sc.timestampSec - leftEnd) <= 0.45f) leftEnd else sc.timestampSec
+                            sc.copy(
+                                timestampSec = snappedStart,
+                                durationSec = (oldEnd - snappedStart).coerceAtLeast(0.5f),
+                                transition = transition,
+                                transitionDurationSec = dur
+                            )
+                        }
+                    }.sortedBy { it.timestampSec }
+                )
+            } else {
+                p.copy(
+                    videos = p.videos.map { v ->
+                        when (v.id) {
+                            leftClipId -> v.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> v.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> v
+                        }
+                    },
+                    spriteCharacters = p.spriteCharacters.map { sp ->
+                        when (sp.id) {
+                            leftClipId -> sp.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> sp.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> sp
+                        }
+                    },
+                    characters = p.characters.map { ch ->
+                        when (ch.id) {
+                            leftClipId -> ch.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> ch.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> ch
+                        }
+                    },
+                    props = p.props.map { pr ->
+                        when (pr.id) {
+                            leftClipId -> pr.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> pr.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> pr
+                        }
+                    },
+                    shapes = p.shapes.map { sh ->
+                        when (sh.id) {
+                            leftClipId -> sh.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> sh.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> sh
+                        }
+                    },
+                    textOverlays = p.textOverlays.map { tx ->
+                        when (tx.id) {
+                            leftClipId -> tx.copy(outTransition = transition, transitionDurationSec = dur)
+                            rightClipId -> tx.copy(inTransition = transition, transitionDurationSec = dur)
+                            else -> tx
+                        }
+                    }
+                )
+            }
+        }
+        showToast("Middle Transition: ${transition.label}")
     }
 
     fun setSelectedLayerTool(tool: SelectedLayerTool) {
@@ -1427,17 +1523,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun splitSelectedAtPlayhead() {
-        val id = _selectedLayerId.value
+        val t = _playheadSec.value
+        val proj = _project.value
+        val id = _selectedLayerId.value ?: proj.sceneKeyframes.firstOrNull { sc ->
+            t > sc.timestampSec + 0.35f && t < sc.timestampSec + sc.durationSec - 0.35f
+        }?.id
         if (id == null) {
-            showToast("Select any clip on timeline to split at playhead")
+            showToast("Select a clip or move playhead inside a background to split")
             return
         }
         if (isLayerLocked(id)) {
             showToast("Layer is locked — unlock to split")
             return
         }
-        val t = _playheadSec.value
-        val proj = _project.value
+        _activeTransitionJunction.value = null
 
         proj.videos.firstOrNull { it.id == id }?.let { vid ->
             if (t <= vid.startTimeSec + 0.35f || t >= vid.endTimeSec - 0.35f) {
@@ -1446,12 +1545,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             val rightId = "vid_${UUID.randomUUID().toString().take(8)}"
             val offsetInClip = ((t - vid.startTimeSec) * vid.speed).coerceAtLeast(0f)
-            val leftPart = vid.copy(endTimeSec = t, activityKeyframes = vid.activityKeyframes.filter { it.timeSec <= t })
+            val leftPart = vid.copy(
+                endTimeSec = t,
+                outTransition = SceneTransitionType.NONE,
+                activityKeyframes = vid.activityKeyframes.filter { it.timeSec <= t }
+            )
             val rightPart = vid.copy(
                 id = rightId,
                 name = "${vid.name} (2)",
                 startTimeSec = t,
                 trimStartSec = (vid.trimStartSec + offsetInClip).coerceAtMost(vid.trimEndSec - 0.2f),
+                inTransition = SceneTransitionType.NONE,
                 activityKeyframes = vid.activityKeyframes.filter { it.timeSec >= t }
             )
             updateProject { p ->
@@ -1473,7 +1577,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 id = "scene_${UUID.randomUUID().toString().take(8)}",
                 timestampSec = t,
                 durationSec = secondDur,
-                label = "${sc.label} (2)"
+                label = "${sc.label} (2)",
+                transition = SceneTransitionType.NONE
             )
             updateProject { p ->
                 p.copy(
@@ -1492,8 +1597,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             val rightId = "sprite_${UUID.randomUUID().toString().take(8)}"
-            val leftPart = sp.copy(endTimeSec = t, activityKeyframes = sp.activityKeyframes.filter { it.timeSec <= t })
-            val rightPart = sp.copy(id = rightId, name = "${sp.name} (2)", startTimeSec = t, activityKeyframes = sp.activityKeyframes.filter { it.timeSec >= t })
+            val leftPart = sp.copy(
+                endTimeSec = t,
+                outTransition = SceneTransitionType.NONE,
+                activityKeyframes = sp.activityKeyframes.filter { it.timeSec <= t }
+            )
+            val rightPart = sp.copy(
+                id = rightId,
+                name = "${sp.name} (2)",
+                startTimeSec = t,
+                inTransition = SceneTransitionType.NONE,
+                activityKeyframes = sp.activityKeyframes.filter { it.timeSec >= t }
+            )
             updateProject { p ->
                 p.copy(spriteCharacters = p.spriteCharacters.map { if (it.id == id) leftPart else it } + rightPart)
             }
@@ -1508,8 +1623,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             val rightId = "char_${UUID.randomUUID().toString().take(8)}"
-            val leftPart = ch.copy(endTimeSec = t, activityKeyframes = ch.activityKeyframes.filter { it.timeSec <= t })
-            val rightPart = ch.copy(id = rightId, name = "${ch.name} (2)", startTimeSec = t, activityKeyframes = ch.activityKeyframes.filter { it.timeSec >= t })
+            val leftPart = ch.copy(
+                endTimeSec = t,
+                outTransition = SceneTransitionType.NONE,
+                activityKeyframes = ch.activityKeyframes.filter { it.timeSec <= t }
+            )
+            val rightPart = ch.copy(
+                id = rightId,
+                name = "${ch.name} (2)",
+                startTimeSec = t,
+                inTransition = SceneTransitionType.NONE,
+                activityKeyframes = ch.activityKeyframes.filter { it.timeSec >= t }
+            )
             updateProject { p ->
                 p.copy(characters = p.characters.map { if (it.id == id) leftPart else it } + rightPart)
             }
@@ -1524,8 +1649,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             val rightId = "shape_${UUID.randomUUID().toString().take(8)}"
-            val leftPart = sh.copy(endTimeSec = t, activityKeyframes = sh.activityKeyframes.filter { it.timeSec <= t })
-            val rightPart = sh.copy(id = rightId, name = "${sh.name} (2)", startTimeSec = t, activityKeyframes = sh.activityKeyframes.filter { it.timeSec >= t })
+            val leftPart = sh.copy(
+                endTimeSec = t,
+                outTransition = SceneTransitionType.NONE,
+                activityKeyframes = sh.activityKeyframes.filter { it.timeSec <= t }
+            )
+            val rightPart = sh.copy(
+                id = rightId,
+                name = "${sh.name} (2)",
+                startTimeSec = t,
+                inTransition = SceneTransitionType.NONE,
+                activityKeyframes = sh.activityKeyframes.filter { it.timeSec >= t }
+            )
             updateProject { p ->
                 p.copy(shapes = p.shapes.map { if (it.id == id) leftPart else it } + rightPart)
             }
@@ -1540,8 +1675,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             val rightId = "prop_${UUID.randomUUID().toString().take(8)}"
-            val leftPart = pr.copy(endTimeSec = t, activityKeyframes = pr.activityKeyframes.filter { it.timeSec <= t })
-            val rightPart = pr.copy(id = rightId, name = "${pr.name} (2)", startTimeSec = t, activityKeyframes = pr.activityKeyframes.filter { it.timeSec >= t })
+            val leftPart = pr.copy(
+                endTimeSec = t,
+                outTransition = SceneTransitionType.NONE,
+                activityKeyframes = pr.activityKeyframes.filter { it.timeSec <= t }
+            )
+            val rightPart = pr.copy(
+                id = rightId,
+                name = "${pr.name} (2)",
+                startTimeSec = t,
+                inTransition = SceneTransitionType.NONE,
+                activityKeyframes = pr.activityKeyframes.filter { it.timeSec >= t }
+            )
             updateProject { p ->
                 p.copy(props = p.props.map { if (it.id == id) leftPart else it } + rightPart)
             }
@@ -1556,8 +1701,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             val rightId = "txt_${UUID.randomUUID().toString().take(8)}"
-            val leftPart = tx.copy(endTimeSec = t)
-            val rightPart = tx.copy(id = rightId, startTimeSec = t)
+            val leftPart = tx.copy(endTimeSec = t, outTransition = SceneTransitionType.NONE)
+            val rightPart = tx.copy(id = rightId, startTimeSec = t, inTransition = SceneTransitionType.NONE)
             updateProject { p ->
                 p.copy(textOverlays = p.textOverlays.map { if (it.id == id) leftPart else it } + rightPart)
             }
@@ -1676,7 +1821,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== CHROMA TOONS PNG SPRITE SHEET CHARACTERS ====================
 
     fun addSampleChromaQueen() {
-        addSpriteCharacterInternal("Rani (Chroma Sheet)", ChromaToonsSpriteRig.BUNDLED_SAMPLE_QUEEN)
+        val profile = ChromaToonsSpriteRig.inspectPngImportProfile(
+            getApplication(),
+            ChromaToonsSpriteRig.BUNDLED_SAMPLE_QUEEN
+        )
+        addSpriteCharacterInternal(
+            name = "Rani (Chroma Sheet)",
+            sheetPath = ChromaToonsSpriteRig.BUNDLED_SAMPLE_QUEEN,
+            rigMode = profile.mode,
+            headBoxInImage = profile.headBoxInImage,
+            mouthBox = profile.mouthBox,
+            eyesBox = profile.eyesBox,
+            eyebrowsBox = profile.eyebrowsBox
+        )
     }
 
     fun importChromaToonsPngSheet(uri: Uri) {

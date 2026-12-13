@@ -90,7 +90,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Paint
+import androidx.compose.ui.graphics.nativeCanvas
 import com.example.engine.TimelineAndCameraMath
+import com.example.model.SceneTransitionType
 import com.example.model.StudioProject
 import com.example.model.TimelineLayerType
 import com.example.model.TimelineSnapMode
@@ -105,6 +108,43 @@ import com.example.ui.theme.TextSecondary
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class TimelinePackableSpan(
+    val id: String,
+    val groupKey: String,
+    val startSec: Float,
+    val endSec: Float
+)
+
+/**
+ * CapCut-style greedy interval lane packer:
+ * Sequential non-overlapping clips in the same group (e.g. split clips [0..5] and [5..10])
+ * share a single horizontal lane, while simultaneous overlapping clips stack onto separate lanes.
+ */
+fun packTimelineLanes(spans: List<TimelinePackableSpan>): List<List<TimelinePackableSpan>> {
+    if (spans.isEmpty()) return emptyList()
+    val result = mutableListOf<List<TimelinePackableSpan>>()
+    val grouped = LinkedHashMap<String, MutableList<TimelinePackableSpan>>()
+    for (s in spans) {
+        grouped.getOrPut(s.groupKey) { mutableListOf() }.add(s)
+    }
+    for (groupSpans in grouped.values) {
+        val sorted = groupSpans.sortedBy { it.startSec }
+        val lanes = mutableListOf<MutableList<TimelinePackableSpan>>()
+        for (item in sorted) {
+            val targetLane = lanes.firstOrNull { lane ->
+                lane.last().endSec <= item.startSec + 0.02f
+            }
+            if (targetLane != null) {
+                targetLane.add(item)
+            } else {
+                lanes.add(mutableListOf(item))
+            }
+        }
+        result.addAll(lanes)
+    }
+    return result
+}
+
 private data class TimelineDisplayLayer(
     val id: String,
     val name: String,
@@ -117,7 +157,9 @@ private data class TimelineDisplayLayer(
     val badgeColor: Color,
     val barColor: Color,
     val icon: ImageVector,
-    val keyframeTimes: List<Float>
+    val keyframeTimes: List<Float>,
+    val hasInTransition: Boolean = false,
+    val hasOutTransition: Boolean = false
 )
 
 @Composable
@@ -162,6 +204,7 @@ fun TimelineEditorPanel(
     onAddToLayer: (TimelineLayerType) -> Unit,
     onInsertFramesAtPlayhead: (Float) -> Unit = {},
     onDeleteFramesAtPlayhead: (Float) -> Unit = {},
+    onSelectTransitionJunction: (String, String, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var showDurationDialog by remember { mutableStateOf(false) }
@@ -204,7 +247,9 @@ fun TimelineEditorPanel(
                         badgeColor = Color(0xFF00D67D),
                         barColor = Color(0xFF47C1BF),
                         icon = Icons.Default.AccessibilityNew,
-                        keyframeTimes = sp.activityKeyframes.map { it.timeSec }
+                        keyframeTimes = sp.activityKeyframes.map { it.timeSec },
+                        hasInTransition = sp.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = sp.outTransition != SceneTransitionType.NONE
                     )
                 )
             }
@@ -222,7 +267,9 @@ fun TimelineEditorPanel(
                         badgeColor = CoralPrimary,
                         barColor = Color(0xFF56B4D3),
                         icon = Icons.Default.Person,
-                        keyframeTimes = ch.activityKeyframes.map { it.timeSec }
+                        keyframeTimes = ch.activityKeyframes.map { it.timeSec },
+                        hasInTransition = ch.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = ch.outTransition != SceneTransitionType.NONE
                     )
                 )
             }
@@ -240,7 +287,9 @@ fun TimelineEditorPanel(
                         badgeColor = Color(sh.fillColorHex.toInt()),
                         barColor = Color(0xFF53C0C8),
                         icon = Icons.Default.Category,
-                        keyframeTimes = sh.activityKeyframes.map { it.timeSec }
+                        keyframeTimes = sh.activityKeyframes.map { it.timeSec },
+                        hasInTransition = sh.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = sh.outTransition != SceneTransitionType.NONE
                     )
                 )
             }
@@ -258,7 +307,9 @@ fun TimelineEditorPanel(
                         badgeColor = AmberTertiary,
                         barColor = Color(0xFF58A6C9),
                         icon = Icons.Default.Layers,
-                        keyframeTimes = pr.activityKeyframes.map { it.timeSec }
+                        keyframeTimes = pr.activityKeyframes.map { it.timeSec },
+                        hasInTransition = pr.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = pr.outTransition != SceneTransitionType.NONE
                     )
                 )
             }
@@ -716,18 +767,59 @@ fun TimelineEditorPanel(
                                     }
                             ) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val ticks = (24 * clampedZoom).roundToInt().coerceIn(16, 180)
-                                    for (i in 0..ticks) {
-                                        val x = size.width * (i / ticks.toFloat())
-                                        val isMajor = i % 4 == 0
-                                        val tickH = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
-                                        drawLine(
-                                            color = if (isMajor) Color(0xFF6B7399) else Color(0xFF3E4561),
-                                            start = Offset(x, size.height - tickH),
-                                            end = Offset(x, size.height),
-                                            strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
-                                        )
+                                    val pxPerSec = size.width / dur
+                                    val minLabelGap = 44.dp.toPx()
+                                    val majorStepSec = listOf(0.5f, 1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f)
+                                        .firstOrNull { it * pxPerSec >= minLabelGap } ?: 120f
+                                    val minorStepSec = majorStepSec / 4f
+                                    val labelPaint = Paint().apply {
+                                        color = android.graphics.Color.argb(205, 195, 204, 232)
+                                        textSize = 9.sp.toPx()
+                                        isAntiAlias = true
                                     }
+
+                                    var tMinor = 0f
+                                    while (tMinor <= dur + 0.001f) {
+                                        val x = (tMinor / dur) * size.width
+                                        drawLine(
+                                            color = Color(0xFF3E4561),
+                                            start = Offset(x, size.height - 6.dp.toPx()),
+                                            end = Offset(x, size.height),
+                                            strokeWidth = 1.dp.toPx()
+                                        )
+                                        tMinor += minorStepSec
+                                    }
+
+                                    var tMajor = 0f
+                                    var lastLabelRight = -100f
+                                    while (tMajor <= dur + 0.001f) {
+                                        val x = (tMajor / dur) * size.width
+                                        drawLine(
+                                            color = Color(0xFF6B7399),
+                                            start = Offset(x, size.height - 13.dp.toPx()),
+                                            end = Offset(x, size.height),
+                                            strokeWidth = 1.5.dp.toPx()
+                                        )
+                                        val totalSec = tMajor.roundToInt()
+                                        val label = when {
+                                            majorStepSec < 1f && abs(tMajor - totalSec) > 0.1f -> String.format("%.1fs", tMajor)
+                                            totalSec >= 60 -> String.format("%d:%02d", totalSec / 60, totalSec % 60)
+                                            else -> "${totalSec}s"
+                                        }
+                                        val tw = labelPaint.measureText(label)
+                                        val drawX = (x + 2.dp.toPx()).coerceAtMost(size.width - tw - 2f)
+                                        if (drawX > lastLabelRight + 6f) {
+                                            drawContext.canvas.nativeCanvas.drawText(
+                                                label,
+                                                drawX,
+                                                12.dp.toPx(),
+                                                labelPaint
+                                            )
+                                            lastLabelRight = drawX + tw
+                                        }
+                                        tMajor += majorStepSec
+                                    }
+
                                     val playX = (size.width * playFrac).coerceIn(0f, size.width)
                                     val capHalfW = 7.dp.toPx()
                                     val capTop = 3.dp.toPx()
@@ -773,6 +865,7 @@ fun TimelineEditorPanel(
                             selectedLayerId = selectedLayerId,
                             playheadSec = playheadSec,
                             onSelectLayer = onSelectLayer,
+                            onSeek = onSeek,
                             onDoubleTapClip = onDoubleTapClip,
                             onDragStart = onDragClipStart,
                             onDragEnd = onDragClipEnd,
@@ -782,6 +875,7 @@ fun TimelineEditorPanel(
                             onResizeLeft = onResizeClipLeft,
                             onResizeRight = onResizeClipRight,
                             onAddToLayer = onAddToLayer,
+                            onSelectTransitionJunction = onSelectTransitionJunction,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -876,6 +970,7 @@ private fun SplitTimelineTrackArea(
     selectedLayerId: String?,
     playheadSec: Float,
     onSelectLayer: (String?) -> Unit,
+    onSeek: (Float) -> Unit,
     onDoubleTapClip: (String) -> Unit,
     onDragStart: (String) -> Unit,
     onDragEnd: () -> Unit,
@@ -885,11 +980,31 @@ private fun SplitTimelineTrackArea(
     onResizeLeft: (String, Float, Float) -> Unit,
     onResizeRight: (String, Float, Float) -> Unit,
     onAddToLayer: (TimelineLayerType) -> Unit,
+    onSelectTransitionJunction: (String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dur = project.durationSec.coerceAtLeast(1f)
     val playFrac = (playheadSec / dur).coerceIn(0f, 1f)
     val density = LocalDensity.current
+
+    val packedVideoLanes = remember(project.videos) {
+        val byId = project.videos.associateBy { it.id }
+        packTimelineLanes(
+            project.videos.map { TimelinePackableSpan(it.id, "video", it.startTimeSec, it.endTimeSec) }
+        ).map { lane -> lane.mapNotNull { byId[it.id] } }.filter { it.isNotEmpty() }
+    }
+    val packedTextLanes = remember(project.textOverlays) {
+        val byId = project.textOverlays.associateBy { it.id }
+        packTimelineLanes(
+            project.textOverlays.map { TimelinePackableSpan(it.id, "text_${it.trackType.name}", it.startTimeSec, it.endTimeSec) }
+        ).map { lane -> lane.mapNotNull { byId[it.id] } }.filter { it.isNotEmpty() }
+    }
+    val packedObjectLanes = remember(layers) {
+        val byId = layers.associateBy { it.id }
+        packTimelineLanes(
+            layers.map { TimelinePackableSpan(it.id, it.layerType.name, it.startSec, it.endSec) }
+        ).map { lane -> lane.mapNotNull { byId[it.id] } }.filter { it.isNotEmpty() }
+    }
 
     val isTimelineEmpty = project.sceneKeyframes.isEmpty() &&
         project.videos.isEmpty() &&
@@ -953,7 +1068,7 @@ private fun SplitTimelineTrackArea(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // 1. Background Track Clips (only rendered when clips exist)
+                // 1. Background Track Clips (with CapCut middle transition junction badges)
                 if (project.sceneKeyframes.isNotEmpty()) {
                     item(key = "bg_track_row") {
                         BackgroundTrackTimelineRow(
@@ -972,31 +1087,34 @@ private fun SplitTimelineTrackArea(
                             onMoveClip = onMoveClip,
                             onResizeLeft = onResizeLeft,
                             onResizeRight = onResizeRight,
-                            onAddBackground = { onAddToLayer(TimelineLayerType.BACKGROUND) }
+                            onAddBackground = { onAddToLayer(TimelineLayerType.BACKGROUND) },
+                            onSelectTransitionJunction = { l, r -> onSelectTransitionJunction(l, r, true) }
                         )
                     }
                 }
 
-                // 2. Imported Video Clips
-                if (project.videos.isNotEmpty()) {
-                    items(project.videos, key = { "vid_${it.id}" }) { vid ->
-                        VideoTrackTimelineRow(
-                            video = vid,
+                // 2. Imported Video Clips (packed sequentially onto same lane when split/sequential)
+                if (packedVideoLanes.isNotEmpty()) {
+                    items(packedVideoLanes, key = { "vid_lane_${it.first().id}" }) { lane ->
+                        PackedVideoTrackTimelineRow(
+                            videos = lane,
                             projectDuration = dur,
                             zoomedTrackWidth = zoomedTrackWidth,
                             scrollState = scrollState,
-                            isSelected = selectedLayerId == vid.id,
-                            onSelect = { onSelectLayer(vid.id) },
+                            selectedLayerId = selectedLayerId,
+                            onSelectClip = { onSelectLayer(it) },
                             onDeselect = { onSelectLayer(null) },
-                            onDoubleTap = { onDoubleTapClip(vid.id) },
-                            onToggleVisibility = { onToggleVisibility(vid.id) },
-                            onToggleLock = { onToggleLock(vid.id) },
+                            onDoubleTapClip = onDoubleTapClip,
+                            onToggleVisibility = onToggleVisibility,
+                            onToggleLock = onToggleLock,
                             onDragStart = onDragStart,
                             onDragEnd = onDragEnd,
                             onMoveClip = onMoveClip,
                             onResizeLeft = onResizeLeft,
                             onResizeRight = onResizeRight,
-                            onAddVideo = { onAddToLayer(TimelineLayerType.VIDEO) }
+                            onAddVideo = { onAddToLayer(TimelineLayerType.VIDEO) },
+                            onKeyframeTap = onSeek,
+                            onSelectTransitionJunction = { l, r -> onSelectTransitionJunction(l, r, false) }
                         )
                     }
                 }
@@ -1025,32 +1143,34 @@ private fun SplitTimelineTrackArea(
                     }
                 }
 
-                // 4. Text & Auto-Caption Tracks
-                if (project.textOverlays.isNotEmpty()) {
-                    items(project.textOverlays, key = { "txt_${it.id}" }) { txt ->
-                        TextTrackTimelineRow(
-                            item = txt,
+                // 4. Text & Auto-Caption Tracks (sequential clips packed cleanly)
+                if (packedTextLanes.isNotEmpty()) {
+                    items(packedTextLanes, key = { "txt_lane_${it.first().id}" }) { lane ->
+                        PackedTextTrackTimelineRow(
+                            items = lane,
                             projectDuration = dur,
                             zoomedTrackWidth = zoomedTrackWidth,
                             scrollState = scrollState,
-                            isSelected = selectedLayerId == txt.id,
-                            onSelect = { onSelectLayer(txt.id) },
+                            selectedLayerId = selectedLayerId,
+                            onSelectClip = { onSelectLayer(it) },
                             onDeselect = { onSelectLayer(null) },
-                            onDoubleTap = { onDoubleTapClip(txt.id) },
-                            onToggleVisibility = { onToggleVisibility(txt.id) },
-                            onToggleLock = { onToggleLock(txt.id) },
+                            onDoubleTapClip = onDoubleTapClip,
+                            onToggleVisibility = onToggleVisibility,
+                            onToggleLock = onToggleLock,
                             onDragStart = onDragStart,
                             onDragEnd = onDragEnd,
                             onMoveClip = onMoveClip,
                             onResizeLeft = onResizeLeft,
                             onResizeRight = onResizeRight,
-                            onAddText = { onAddToLayer(TimelineLayerType.TEXT) }
+                            onAddText = { onAddToLayer(TimelineLayerType.TEXT) },
+                            onSelectTransitionJunction = { l, r -> onSelectTransitionJunction(l, r, false) }
                         )
                     }
                 }
 
-                // 5. Characters, Chroma PNG Sheets, Shapes & Image Props
-                items(layers, key = { it.id }) { layer ->
+                // 5. Characters, Chroma PNG Sheets, Shapes & Image Props (sequential packed lanes + transition badges)
+                items(packedObjectLanes, key = { "obj_lane_${it.first().id}" }) { lane ->
+                    val activeRef = lane.firstOrNull { it.id == selectedLayerId } ?: lane.first()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1059,15 +1179,15 @@ private fun SplitTimelineTrackArea(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TrackHeaderPill(
-                            isVisible = layer.isVisible,
-                            isLocked = layer.isLocked,
-                            badgeColor = layer.badgeColor,
-                            icon = layer.icon,
-                            onToggleVisibility = { onToggleVisibility(layer.id) },
-                            onToggleLock = { onToggleLock(layer.id) },
-                            onBadgeClick = { onSelectLayer(layer.id) },
-                            onAddClick = { onAddToLayer(layer.layerType) },
-                            testTagPrefix = "layer_${layer.id}"
+                            isVisible = activeRef.isVisible,
+                            isLocked = activeRef.isLocked,
+                            badgeColor = activeRef.badgeColor,
+                            icon = activeRef.icon,
+                            onToggleVisibility = { onToggleVisibility(activeRef.id) },
+                            onToggleLock = { onToggleLock(activeRef.id) },
+                            onBadgeClick = { onSelectLayer(activeRef.id) },
+                            onAddClick = { onAddToLayer(activeRef.layerType) },
+                            testTagPrefix = "layer_${activeRef.id}"
                         )
                         Spacer(Modifier.width(8.dp))
                         Box(
@@ -1082,34 +1202,52 @@ private fun SplitTimelineTrackArea(
                                     .fillMaxHeight()
                                     .pointerInput(Unit) { detectTapGestures { onSelectLayer(null) } }
                             ) {
-                                DraggableClipSpan(
-                                    clipId = layer.id,
-                                    startSec = layer.startSec,
-                                    endSec = layer.endSec,
-                                    projectDuration = dur,
-                                    maxTrackWidth = zoomedTrackWidth,
-                                    isSelected = selectedLayerId == layer.id,
-                                    isVisible = layer.isVisible,
-                                    isLocked = layer.isLocked,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(
-                                            if (layer.isVisible) layer.barColor else Color(0xFF33394D),
-                                            if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
+                                lane.forEach { layer ->
+                                    DraggableClipSpan(
+                                        clipId = layer.id,
+                                        startSec = layer.startSec,
+                                        endSec = layer.endSec,
+                                        projectDuration = dur,
+                                        maxTrackWidth = zoomedTrackWidth,
+                                        isSelected = selectedLayerId == layer.id,
+                                        isVisible = layer.isVisible,
+                                        isLocked = layer.isLocked,
+                                        brush = Brush.horizontalGradient(
+                                            listOf(
+                                                if (layer.isVisible) layer.barColor else Color(0xFF33394D),
+                                                if (layer.isVisible) layer.barColor.copy(alpha = 0.72f) else Color(0xFF282D3D)
+                                            )
+                                        ),
+                                        borderColor = layer.barColor.copy(alpha = 0.8f),
+                                        label = layer.name,
+                                        labelColor = Color(0xFF0A1118),
+                                        keyframeTimes = layer.keyframeTimes,
+                                        hasInTransition = layer.hasInTransition,
+                                        hasOutTransition = layer.hasOutTransition,
+                                        onKeyframeTap = onSeek,
+                                        onSelect = { onSelectLayer(layer.id) },
+                                        onDoubleTap = { onDoubleTapClip(layer.id) },
+                                        onLongPress = { onToggleLock(layer.id) },
+                                        onDragStart = onDragStart,
+                                        onDragEnd = onDragEnd,
+                                        onMoveClip = onMoveClip,
+                                        onResizeLeft = onResizeLeft,
+                                        onResizeRight = onResizeRight
+                                    )
+                                }
+                                for (i in 0 until lane.lastIndex) {
+                                    val left = lane[i]
+                                    val right = lane[i + 1]
+                                    if (abs(right.startSec - left.endSec) <= 0.45f) {
+                                        val seamX = zoomedTrackWidth * (right.startSec / dur).coerceIn(0f, 1f)
+                                        TimelineTransitionBadge(
+                                            hasTransition = left.hasOutTransition || right.hasInTransition,
+                                            xOffsetDp = seamX,
+                                            onClick = { onSelectTransitionJunction(left.id, right.id, false) },
+                                            testTag = "obj_junction_${left.id}_${right.id}"
                                         )
-                                    ),
-                                    borderColor = layer.barColor.copy(alpha = 0.8f),
-                                    label = layer.name,
-                                    labelColor = Color(0xFF0A1118),
-                                    keyframeTimes = layer.keyframeTimes,
-                                    onSelect = { onSelectLayer(layer.id) },
-                                    onDoubleTap = { onDoubleTapClip(layer.id) },
-                                    onLongPress = { onToggleLock(layer.id) },
-                                    onDragStart = onDragStart,
-                                    onDragEnd = onDragEnd,
-                                    onMoveClip = onMoveClip,
-                                    onResizeLeft = onResizeLeft,
-                                    onResizeRight = onResizeRight
-                                )
+                                    }
+                                }
                             }
                         }
                     }

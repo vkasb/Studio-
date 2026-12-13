@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -65,6 +66,7 @@ import com.example.data.local.BuiltInCatalog
 import com.example.model.AudioTrackItem
 import com.example.model.BackgroundMode
 import com.example.model.SceneKeyframe
+import com.example.model.SceneTransitionType
 import com.example.model.TextOverlayItem
 import com.example.model.VideoLayer
 import com.example.model.VoiceChangerPreset
@@ -72,6 +74,7 @@ import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.TextMuted
+import kotlin.math.abs
 
 @Composable
 internal fun TrackHeaderPill(
@@ -178,6 +181,9 @@ internal fun DraggableClipSpan(
     labelColor: Color,
     keyframeTimes: List<Float> = emptyList(),
     waveformPeaks: List<Float> = emptyList(),
+    hasInTransition: Boolean = false,
+    hasOutTransition: Boolean = false,
+    onKeyframeTap: (Float) -> Unit = {},
     onSelect: () -> Unit,
     onDoubleTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
@@ -333,18 +339,44 @@ internal fun DraggableClipSpan(
             }
         }
 
-        // Keyframe diamonds
+        if (hasInTransition) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(CyanSecondary)
+            )
+        }
+        if (hasOutTransition) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(CyanSecondary)
+            )
+        }
+
+        // Tappable keyframe diamonds
         keyframeTimes.forEach { kt ->
             val rel = ((kt - startSec) / (endSec - startSec).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
-                    .offset(x = ((barWidth - 10.dp) * rel).coerceAtLeast(4.dp))
+                    .offset(x = ((barWidth - 14.dp) * rel).coerceAtLeast(2.dp))
                     .align(Alignment.BottomStart)
-                    .padding(bottom = 2.dp)
-                    .size(6.dp)
-                    .rotate(45f)
-                    .background(CyanSecondary, shape = RoundedCornerShape(1.dp))
-            )
+                    .size(12.dp)
+                    .clickable { onKeyframeTap(kt) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .rotate(45f)
+                        .background(CyanSecondary, shape = RoundedCornerShape(1.5.dp))
+                        .border(0.75.dp, Color(0xFF0A1118), RoundedCornerShape(1.5.dp))
+                )
+            }
         }
 
         // Left & right trim handles active only when selected & unlocked so scrolling is never blocked
@@ -429,6 +461,44 @@ internal fun DraggableClipSpan(
 }
 
 @Composable
+internal fun TimelineTransitionBadge(
+    hasTransition: Boolean,
+    xOffsetDp: Dp,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Box(
+        modifier = Modifier
+            .offset(x = (xOffsetDp - 12.dp).coerceAtLeast(0.dp))
+            .fillMaxHeight()
+            .width(24.dp)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = if (hasTransition) CyanSecondary else Color(0xFF1A1F31),
+            shape = RoundedCornerShape(5.dp),
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = if (hasTransition) Color.White else CyanSecondary.copy(alpha = 0.75f)
+            ),
+            shadowElevation = 3.dp,
+            modifier = Modifier.size(18.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = "Middle Transition",
+                    tint = if (hasTransition) Color(0xFF0E121B) else Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BackgroundTrackTimelineRow(
     scenes: List<SceneKeyframe>,
     projectDuration: Float,
@@ -445,9 +515,12 @@ internal fun BackgroundTrackTimelineRow(
     onMoveClip: (String, Float, Float) -> Unit,
     onResizeLeft: (String, Float, Float) -> Unit,
     onResizeRight: (String, Float, Float) -> Unit,
-    onAddBackground: () -> Unit
+    onAddBackground: () -> Unit,
+    onSelectTransitionJunction: (String, String) -> Unit = { _, _ -> }
 ) {
-    val activeRef = scenes.firstOrNull { it.id == selectedLayerId } ?: scenes.firstOrNull()
+    val sortedScenes = remember(scenes) { scenes.sortedBy { it.timestampSec } }
+    val activeRef = sortedScenes.firstOrNull { it.id == selectedLayerId } ?: sortedScenes.firstOrNull()
+    val dur = projectDuration.coerceAtLeast(1f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -479,7 +552,7 @@ internal fun BackgroundTrackTimelineRow(
                     .fillMaxHeight()
                     .pointerInput(Unit) { detectTapGestures { onDeselect() } }
             ) {
-                scenes.forEach { sc ->
+                sortedScenes.forEach { sc ->
                     val vec = remember(sc.vectorSceneId) {
                         BuiltInCatalog.vectorScenes.firstOrNull { it.id == sc.vectorSceneId }
                     }
@@ -511,6 +584,7 @@ internal fun BackgroundTrackTimelineRow(
                         borderColor = EmeraldSuccess.copy(alpha = 0.7f),
                         label = sc.label,
                         labelColor = Color.White,
+                        hasInTransition = sc.transition != SceneTransitionType.NONE,
                         onSelect = { onSelectClip(sc.id) },
                         onDoubleTap = { onDoubleTapClip(sc.id) },
                         onLongPress = { onToggleLock(sc.id) },
@@ -520,6 +594,125 @@ internal fun BackgroundTrackTimelineRow(
                         onResizeLeft = onResizeLeft,
                         onResizeRight = onResizeRight
                     )
+                }
+                for (i in 0 until sortedScenes.lastIndex) {
+                    val left = sortedScenes[i]
+                    val right = sortedScenes[i + 1]
+                    val leftEnd = left.timestampSec + left.durationSec
+                    if (abs(right.timestampSec - leftEnd) <= 0.45f) {
+                        val seamX = zoomedTrackWidth * (right.timestampSec / dur).coerceIn(0f, 1f)
+                        TimelineTransitionBadge(
+                            hasTransition = right.transition != SceneTransitionType.NONE,
+                            xOffsetDp = seamX,
+                            onClick = { onSelectTransitionJunction(left.id, right.id) },
+                            testTag = "bg_junction_${left.id}_${right.id}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PackedVideoTrackTimelineRow(
+    videos: List<VideoLayer>,
+    projectDuration: Float,
+    zoomedTrackWidth: Dp,
+    scrollState: ScrollState,
+    selectedLayerId: String?,
+    onSelectClip: (String) -> Unit,
+    onDeselect: () -> Unit,
+    onDoubleTapClip: (String) -> Unit,
+    onToggleVisibility: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
+    onDragStart: (String) -> Unit,
+    onDragEnd: () -> Unit,
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddVideo: () -> Unit,
+    onKeyframeTap: (Float) -> Unit = {},
+    onSelectTransitionJunction: (String, String) -> Unit = { _, _ -> }
+) {
+    val sorted = remember(videos) { videos.sortedBy { it.startTimeSec } }
+    val activeRef = sorted.firstOrNull { it.id == selectedLayerId } ?: sorted.firstOrNull() ?: return
+    val dur = projectDuration.coerceAtLeast(1f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TrackHeaderPill(
+            isVisible = activeRef.isVisible,
+            isLocked = activeRef.isLocked,
+            badgeColor = CyanSecondary,
+            icon = Icons.Default.Movie,
+            onToggleVisibility = { onToggleVisibility(activeRef.id) },
+            onToggleLock = { onToggleLock(activeRef.id) },
+            onBadgeClick = { onSelectClip(activeRef.id) },
+            onAddClick = onAddVideo,
+            testTagPrefix = "video_${activeRef.id}"
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .horizontalScroll(scrollState)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(zoomedTrackWidth)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) { detectTapGestures { onDeselect() } }
+            ) {
+                sorted.forEach { video ->
+                    val speedSuffix = if (abs(video.speed - 1f) > 0.05f) " ${String.format("%.1fx", video.speed)}" else ""
+                    DraggableClipSpan(
+                        clipId = video.id,
+                        startSec = video.startTimeSec,
+                        endSec = video.endTimeSec,
+                        projectDuration = projectDuration,
+                        maxTrackWidth = zoomedTrackWidth,
+                        isSelected = selectedLayerId == video.id,
+                        isVisible = video.isVisible,
+                        isLocked = video.isLocked,
+                        brush = Brush.horizontalGradient(
+                            if (video.isVisible) listOf(Color(0xFF4F46E5), Color(0xFF06B6D4))
+                            else listOf(Color(0xFF33394D), Color(0xFF282D3D))
+                        ),
+                        borderColor = CyanSecondary.copy(alpha = 0.8f),
+                        label = (if (video.isMuted) "🔇 " else "🎬 ") + video.name + speedSuffix,
+                        labelColor = Color.White,
+                        keyframeTimes = video.activityKeyframes.map { it.timeSec },
+                        hasInTransition = video.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = video.outTransition != SceneTransitionType.NONE,
+                        onKeyframeTap = onKeyframeTap,
+                        onSelect = { onSelectClip(video.id) },
+                        onDoubleTap = { onDoubleTapClip(video.id) },
+                        onLongPress = { onToggleLock(video.id) },
+                        onDragStart = onDragStart,
+                        onDragEnd = onDragEnd,
+                        onMoveClip = onMoveClip,
+                        onResizeLeft = onResizeLeft,
+                        onResizeRight = onResizeRight
+                    )
+                }
+                for (i in 0 until sorted.lastIndex) {
+                    val left = sorted[i]
+                    val right = sorted[i + 1]
+                    if (abs(right.startTimeSec - left.endTimeSec) <= 0.45f) {
+                        val seamX = zoomedTrackWidth * (right.startTimeSec / dur).coerceIn(0f, 1f)
+                        TimelineTransitionBadge(
+                            hasTransition = left.outTransition != SceneTransitionType.NONE || right.inTransition != SceneTransitionType.NONE,
+                            xOffsetDp = seamX,
+                            onClick = { onSelectTransitionJunction(left.id, right.id) },
+                            testTag = "vid_junction_${left.id}_${right.id}"
+                        )
+                    }
                 }
             }
         }
@@ -545,67 +738,24 @@ internal fun VideoTrackTimelineRow(
     onResizeRight: (String, Float, Float) -> Unit,
     onAddVideo: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TrackHeaderPill(
-            isVisible = video.isVisible,
-            isLocked = video.isLocked,
-            badgeColor = CyanSecondary,
-            icon = Icons.Default.Movie,
-            onToggleVisibility = onToggleVisibility,
-            onToggleLock = onToggleLock,
-            onBadgeClick = onSelect,
-            onAddClick = onAddVideo,
-            testTagPrefix = "video_${video.id}"
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .horizontalScroll(scrollState)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(zoomedTrackWidth)
-                    .fillMaxHeight()
-                    .pointerInput(Unit) { detectTapGestures { onDeselect() } }
-            ) {
-                val speedSuffix = if (kotlin.math.abs(video.speed - 1f) > 0.05f) " ${String.format("%.1fx", video.speed)}" else ""
-                DraggableClipSpan(
-                    clipId = video.id,
-                    startSec = video.startTimeSec,
-                    endSec = video.endTimeSec,
-                    projectDuration = projectDuration,
-                    maxTrackWidth = zoomedTrackWidth,
-                    isSelected = isSelected,
-                    isVisible = video.isVisible,
-                    isLocked = video.isLocked,
-                    brush = Brush.horizontalGradient(
-                        if (video.isVisible) listOf(Color(0xFF4F46E5), Color(0xFF06B6D4))
-                        else listOf(Color(0xFF33394D), Color(0xFF282D3D))
-                    ),
-                    borderColor = CyanSecondary.copy(alpha = 0.8f),
-                    label = (if (video.isMuted) "🔇 " else "🎬 ") + video.name + speedSuffix,
-                    labelColor = Color.White,
-                    keyframeTimes = video.activityKeyframes.map { it.timeSec },
-                    onSelect = onSelect,
-                    onDoubleTap = onDoubleTap,
-                    onLongPress = onToggleLock,
-                    onDragStart = onDragStart,
-                    onDragEnd = onDragEnd,
-                    onMoveClip = onMoveClip,
-                    onResizeLeft = onResizeLeft,
-                    onResizeRight = onResizeRight
-                )
-            }
-        }
-    }
+    PackedVideoTrackTimelineRow(
+        videos = listOf(video),
+        projectDuration = projectDuration,
+        zoomedTrackWidth = zoomedTrackWidth,
+        scrollState = scrollState,
+        selectedLayerId = if (isSelected) video.id else null,
+        onSelectClip = { onSelect() },
+        onDeselect = onDeselect,
+        onDoubleTapClip = { onDoubleTap() },
+        onToggleVisibility = { onToggleVisibility() },
+        onToggleLock = { onToggleLock() },
+        onDragStart = onDragStart,
+        onDragEnd = onDragEnd,
+        onMoveClip = onMoveClip,
+        onResizeLeft = onResizeLeft,
+        onResizeRight = onResizeRight,
+        onAddVideo = onAddVideo
+    )
 }
 
 @Composable
@@ -710,6 +860,110 @@ internal fun AudioTrackTimelineRow(
 }
 
 @Composable
+internal fun PackedTextTrackTimelineRow(
+    items: List<TextOverlayItem>,
+    projectDuration: Float,
+    zoomedTrackWidth: Dp,
+    scrollState: ScrollState,
+    selectedLayerId: String?,
+    onSelectClip: (String) -> Unit,
+    onDeselect: () -> Unit,
+    onDoubleTapClip: (String) -> Unit,
+    onToggleVisibility: (String) -> Unit,
+    onToggleLock: (String) -> Unit,
+    onDragStart: (String) -> Unit,
+    onDragEnd: () -> Unit,
+    onMoveClip: (String, Float, Float) -> Unit,
+    onResizeLeft: (String, Float, Float) -> Unit,
+    onResizeRight: (String, Float, Float) -> Unit,
+    onAddText: () -> Unit,
+    onSelectTransitionJunction: (String, String) -> Unit = { _, _ -> }
+) {
+    val sorted = remember(items) { items.sortedBy { it.startTimeSec } }
+    val activeRef = sorted.firstOrNull { it.id == selectedLayerId } ?: sorted.firstOrNull() ?: return
+    val dur = projectDuration.coerceAtLeast(1f)
+    val headBase = if (activeRef.isAutoCaption) Color(0xFF257AFD) else Color(0xFFECA118)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TrackHeaderPill(
+            isVisible = activeRef.isVisible,
+            isLocked = activeRef.isLocked,
+            badgeColor = headBase,
+            icon = Icons.Default.TextFields,
+            onToggleVisibility = { onToggleVisibility(activeRef.id) },
+            onToggleLock = { onToggleLock(activeRef.id) },
+            onBadgeClick = { onSelectClip(activeRef.id) },
+            onAddClick = onAddText,
+            testTagPrefix = "text_${activeRef.id}"
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .horizontalScroll(scrollState)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(zoomedTrackWidth)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) { detectTapGestures { onDeselect() } }
+            ) {
+                sorted.forEach { item ->
+                    val baseColor = if (item.isAutoCaption) Color(0xFF257AFD) else Color(0xFFECA118)
+                    val endColor = if (item.isAutoCaption) Color(0xFF1A58BA) else Color(0xFFB8780A)
+                    DraggableClipSpan(
+                        clipId = item.id,
+                        startSec = item.startTimeSec,
+                        endSec = item.endTimeSec,
+                        projectDuration = projectDuration,
+                        maxTrackWidth = zoomedTrackWidth,
+                        isSelected = selectedLayerId == item.id,
+                        isVisible = item.isVisible,
+                        isLocked = item.isLocked,
+                        brush = Brush.horizontalGradient(
+                            if (item.isVisible) listOf(baseColor, endColor)
+                            else listOf(Color(0xFF33394D), Color(0xFF282D3D))
+                        ),
+                        borderColor = baseColor.copy(alpha = 0.7f),
+                        label = (if (item.isAutoCaption) "CC " else "T ") + item.text,
+                        labelColor = if (item.isAutoCaption) Color.White else Color(0xFF0E121B),
+                        hasInTransition = item.inTransition != SceneTransitionType.NONE,
+                        hasOutTransition = item.outTransition != SceneTransitionType.NONE,
+                        onSelect = { onSelectClip(item.id) },
+                        onDoubleTap = { onDoubleTapClip(item.id) },
+                        onLongPress = { onToggleLock(item.id) },
+                        onDragStart = onDragStart,
+                        onDragEnd = onDragEnd,
+                        onMoveClip = onMoveClip,
+                        onResizeLeft = onResizeLeft,
+                        onResizeRight = onResizeRight
+                    )
+                }
+                for (i in 0 until sorted.lastIndex) {
+                    val left = sorted[i]
+                    val right = sorted[i + 1]
+                    if (abs(right.startTimeSec - left.endTimeSec) <= 0.45f) {
+                        val seamX = zoomedTrackWidth * (right.startTimeSec / dur).coerceIn(0f, 1f)
+                        TimelineTransitionBadge(
+                            hasTransition = left.outTransition != SceneTransitionType.NONE || right.inTransition != SceneTransitionType.NONE,
+                            xOffsetDp = seamX,
+                            onClick = { onSelectTransitionJunction(left.id, right.id) },
+                            testTag = "txt_junction_${left.id}_${right.id}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TextTrackTimelineRow(
     item: TextOverlayItem,
     projectDuration: Float,
@@ -728,65 +982,22 @@ internal fun TextTrackTimelineRow(
     onResizeRight: (String, Float, Float) -> Unit,
     onAddText: () -> Unit
 ) {
-    val baseColor = if (item.isAutoCaption) Color(0xFF257AFD) else Color(0xFFECA118)
-    val endColor = if (item.isAutoCaption) Color(0xFF1A58BA) else Color(0xFFB8780A)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TrackHeaderPill(
-            isVisible = item.isVisible,
-            isLocked = item.isLocked,
-            badgeColor = baseColor,
-            icon = Icons.Default.TextFields,
-            onToggleVisibility = onToggleVisibility,
-            onToggleLock = onToggleLock,
-            onBadgeClick = onSelect,
-            onAddClick = onAddText,
-            testTagPrefix = "text_${item.id}"
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .horizontalScroll(scrollState)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(zoomedTrackWidth)
-                    .fillMaxHeight()
-                    .pointerInput(Unit) { detectTapGestures { onDeselect() } }
-            ) {
-                DraggableClipSpan(
-                    clipId = item.id,
-                    startSec = item.startTimeSec,
-                    endSec = item.endTimeSec,
-                    projectDuration = projectDuration,
-                    maxTrackWidth = zoomedTrackWidth,
-                    isSelected = isSelected,
-                    isVisible = item.isVisible,
-                    isLocked = item.isLocked,
-                    brush = Brush.horizontalGradient(
-                        if (item.isVisible) listOf(baseColor, endColor)
-                        else listOf(Color(0xFF33394D), Color(0xFF282D3D))
-                    ),
-                    borderColor = baseColor.copy(alpha = 0.7f),
-                    label = (if (item.isAutoCaption) "CC " else "T ") + item.text,
-                    labelColor = if (item.isAutoCaption) Color.White else Color(0xFF0E121B),
-                    onSelect = onSelect,
-                    onDoubleTap = onDoubleTap,
-                    onLongPress = onToggleLock,
-                    onDragStart = onDragStart,
-                    onDragEnd = onDragEnd,
-                    onMoveClip = onMoveClip,
-                    onResizeLeft = onResizeLeft,
-                    onResizeRight = onResizeRight
-                )
-            }
-        }
-    }
+    PackedTextTrackTimelineRow(
+        items = listOf(item),
+        projectDuration = projectDuration,
+        zoomedTrackWidth = zoomedTrackWidth,
+        scrollState = scrollState,
+        selectedLayerId = if (isSelected) item.id else null,
+        onSelectClip = { onSelect() },
+        onDeselect = onDeselect,
+        onDoubleTapClip = { onDoubleTap() },
+        onToggleVisibility = { onToggleVisibility() },
+        onToggleLock = { onToggleLock() },
+        onDragStart = onDragStart,
+        onDragEnd = onDragEnd,
+        onMoveClip = onMoveClip,
+        onResizeLeft = onResizeLeft,
+        onResizeRight = onResizeRight,
+        onAddText = onAddText
+    )
 }

@@ -21,12 +21,14 @@ import com.example.model.SceneKeyframe
 import com.example.model.SceneTransitionType
 import com.example.model.ShapeLayer
 import com.example.model.SpriteCharacterLayer
+import com.example.model.StageBgPreset
 import com.example.model.StudioProject
 import com.example.model.VectorShapeKind
 import com.example.model.VideoLayer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 object StudioStageRenderer {
@@ -50,22 +52,28 @@ object StudioStageRenderer {
         }
     }
 
-    private val shapeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val shapeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private val shapeFillPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL } }
+    private val shapeStrokePaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
     }
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val gradingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val transitionAlphaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val selStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.WHITE
+    private val bitmapPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    private val gradingPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val transitionAlphaPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val selStroke by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+        }
     }
-    private val selDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.WHITE
+    private val selDot by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
     }
 
     data class StageObjectBounds(
@@ -78,6 +86,310 @@ object StudioStageRenderer {
         val currentScale: Float,
         val isLocked: Boolean
     )
+
+    data class ObjectTransitionPass(
+        val isVisibleNow: Boolean,
+        val effectiveTimeSec: Float,
+        val activeTransition: SceneTransitionType,
+        val progress: Float,
+        val isOutgoing: Boolean
+    )
+
+    fun computeObjectTransitionPass(
+        startTimeSec: Float,
+        endTimeSec: Float,
+        inTransition: SceneTransitionType,
+        outTransition: SceneTransitionType,
+        transitionDurationSec: Float,
+        timeSec: Float,
+        prevEndTimeSec: Float? = null,
+        nextStartTimeSec: Float? = null
+    ): ObjectTransitionPass {
+        val clipDur = (endTimeSec - startTimeSec).coerceAtLeast(0.05f)
+        val rawDur = transitionDurationSec.coerceIn(0.12f, 2.5f)
+        val dur = minOf(rawDur, clipDur * 0.9f).coerceAtLeast(0.1f)
+        val half = dur * 0.5f
+        val hasSeamIn = prevEndTimeSec != null && abs(startTimeSec - prevEndTimeSec) <= 0.45f && inTransition != SceneTransitionType.NONE
+        val hasSeamOut = nextStartTimeSec != null && abs(endTimeSec - nextStartTimeSec) <= 0.45f && outTransition != SceneTransitionType.NONE
+
+        val visStart = if (hasSeamIn) startTimeSec - half else startTimeSec
+        val visEnd = if (hasSeamOut) endTimeSec + half else endTimeSec
+
+        if (timeSec < visStart || timeSec > visEnd) {
+            return ObjectTransitionPass(false, timeSec, SceneTransitionType.NONE, 1f, false)
+        }
+
+        val effTime = timeSec.coerceIn(startTimeSec, endTimeSec)
+
+        if (hasSeamIn && timeSec <= startTimeSec + half) {
+            val p = ((timeSec - (startTimeSec - half)) / dur).coerceIn(0f, 1f)
+            return ObjectTransitionPass(true, effTime, inTransition, p, isOutgoing = false)
+        }
+        if (hasSeamOut && timeSec >= endTimeSec - half) {
+            val p = ((timeSec - (endTimeSec - half)) / dur).coerceIn(0f, 1f)
+            return ObjectTransitionPass(true, effTime, outTransition, p, isOutgoing = true)
+        }
+
+        if (inTransition != SceneTransitionType.NONE && timeSec < startTimeSec + dur) {
+            val p = ((timeSec - startTimeSec) / dur).coerceIn(0f, 1f)
+            return ObjectTransitionPass(true, effTime, inTransition, p, isOutgoing = false)
+        }
+        if (outTransition != SceneTransitionType.NONE && timeSec > endTimeSec - dur) {
+            val p = ((timeSec - (endTimeSec - dur)) / dur).coerceIn(0f, 1f)
+            return ObjectTransitionPass(true, effTime, outTransition, p, isOutgoing = true)
+        }
+
+        return ObjectTransitionPass(true, effTime, SceneTransitionType.NONE, 1f, false)
+    }
+
+    private inline fun renderWithObjectTransition(
+        canvas: Canvas,
+        stageWidth: Float,
+        stageHeight: Float,
+        pivotX: Float,
+        pivotY: Float,
+        pass: ObjectTransitionPass,
+        drawBlock: () -> Unit
+    ) {
+        val tr = pass.activeTransition
+        if (tr == SceneTransitionType.NONE) {
+            drawBlock()
+            return
+        }
+        val p = pass.progress.coerceIn(0f, 1f)
+        val ease = p * p * (3f - 2f * p)
+        val visFactor = if (pass.isOutgoing) (1f - ease) else ease
+        val shiftW = stageWidth * 0.45f
+        val shiftH = stageHeight * 0.45f
+
+        when (tr) {
+            SceneTransitionType.NONE -> drawBlock()
+            SceneTransitionType.FADE, SceneTransitionType.CROSS_DISSOLVE -> {
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.SLIDE -> {
+                val dx = if (pass.isOutgoing) -shiftW * ease else shiftW * (1f - ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.translate(dx, 0f)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.SLIDE_RIGHT -> {
+                val dx = if (pass.isOutgoing) shiftW * ease else -shiftW * (1f - ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.translate(dx, 0f)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.SLIDE_UP -> {
+                val dy = if (pass.isOutgoing) -shiftH * ease else shiftH * (1f - ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.translate(0f, dy)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.SLIDE_DOWN -> {
+                val dy = if (pass.isOutgoing) shiftH * ease else -shiftH * (1f - ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.translate(0f, dy)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.ZOOM -> {
+                val z = if (pass.isOutgoing) (1f + 0.35f * ease) else (0.72f + 0.28f * ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.scale(z, z, pivotX, pivotY)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.ZOOM_OUT -> {
+                val z = if (pass.isOutgoing) (1f - 0.32f * ease) else (1.32f - 0.32f * ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.scale(z, z, pivotX, pivotY)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.WIPE -> {
+                val save = canvas.save()
+                if (pass.isOutgoing) {
+                    canvas.clipRect(stageWidth * ease, 0f, stageWidth, stageHeight)
+                } else {
+                    canvas.clipRect(0f, 0f, stageWidth * ease, stageHeight)
+                }
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.CIRCLE_IRIS -> {
+                val maxR = hypot(stageWidth.toDouble(), stageHeight.toDouble()).toFloat() * 0.55f
+                val r = maxR * visFactor
+                val path = Path().apply { addCircle(pivotX, pivotY, r.coerceAtLeast(1f), Path.Direction.CW) }
+                val save = canvas.save()
+                canvas.clipPath(path)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+            SceneTransitionType.FLASH_WHITE -> {
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                drawBlock()
+                canvas.restoreToCount(save)
+                if (!pass.isOutgoing) {
+                    val flashAlpha = ((1f - abs(p * 2f - 1f)) * 185f).toInt().coerceIn(0, 200)
+                    if (flashAlpha > 6) {
+                        shapeFillPaint.color = Color.argb(flashAlpha, 255, 255, 255)
+                        canvas.drawCircle(pivotX, pivotY, minOf(stageWidth, stageHeight) * 0.38f, shapeFillPaint)
+                    }
+                }
+            }
+            SceneTransitionType.SPIN_ZOOM -> {
+                val deg = if (pass.isOutgoing) -35f * ease else 35f * (1f - ease)
+                val z = if (pass.isOutgoing) (1f - 0.25f * ease) else (0.72f + 0.28f * ease)
+                transitionAlphaPaint.alpha = (visFactor * 255f).toInt().coerceIn(0, 255)
+                val save = canvas.saveLayer(0f, 0f, stageWidth, stageHeight, transitionAlphaPaint)
+                canvas.translate(pivotX, pivotY)
+                canvas.rotate(deg)
+                canvas.scale(z, z)
+                canvas.translate(-pivotX, -pivotY)
+                drawBlock()
+                canvas.restoreToCount(save)
+            }
+        }
+    }
+
+    private fun renderBackgroundTransitionPair(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        chromaKeyEnabled: Boolean,
+        bgPreset: StageBgPreset,
+        parallaxShift: Float,
+        animTimeSec: Float,
+        prevScene: SceneKeyframe,
+        nextScene: SceneKeyframe,
+        transition: SceneTransitionType,
+        pRaw: Float
+    ) {
+        val p = pRaw.coerceIn(0f, 1f)
+        val ease = p * p * (3f - 2f * p)
+        when (transition) {
+            SceneTransitionType.NONE -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+            }
+            SceneTransitionType.FADE, SceneTransitionType.CROSS_DISSOLVE -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                transitionAlphaPaint.alpha = (ease * 255f).toInt().coerceIn(0, 255)
+                val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restoreToCount(lSave)
+            }
+            SceneTransitionType.SLIDE -> {
+                canvas.save()
+                canvas.translate(-width * ease, 0f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+                canvas.save()
+                canvas.translate(width * (1f - ease), 0f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.SLIDE_RIGHT -> {
+                canvas.save()
+                canvas.translate(width * ease, 0f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+                canvas.save()
+                canvas.translate(-width * (1f - ease), 0f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.SLIDE_UP -> {
+                canvas.save()
+                canvas.translate(0f, -height * ease)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+                canvas.save()
+                canvas.translate(0f, height * (1f - ease))
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.SLIDE_DOWN -> {
+                canvas.save()
+                canvas.translate(0f, height * ease)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+                canvas.save()
+                canvas.translate(0f, -height * (1f - ease))
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.ZOOM -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                transitionAlphaPaint.alpha = (ease * 255f).toInt().coerceIn(0, 255)
+                val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                val z = 0.80f + 0.20f * ease
+                canvas.scale(z, z, width / 2f, height / 2f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restoreToCount(lSave)
+            }
+            SceneTransitionType.ZOOM_OUT -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                transitionAlphaPaint.alpha = (ease * 255f).toInt().coerceIn(0, 255)
+                val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                val z = 1.25f - 0.25f * ease
+                canvas.scale(z, z, width / 2f, height / 2f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restoreToCount(lSave)
+            }
+            SceneTransitionType.WIPE -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.save()
+                canvas.clipRect(0f, 0f, width * ease, height)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.CIRCLE_IRIS -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                val maxR = hypot(width.toDouble(), height.toDouble()).toFloat() * 0.55f
+                val path = Path().apply { addCircle(width / 2f, height / 2f, (maxR * ease).coerceAtLeast(1f), Path.Direction.CW) }
+                canvas.save()
+                canvas.clipPath(path)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restore()
+            }
+            SceneTransitionType.FLASH_WHITE -> {
+                val showNext = p >= 0.5f
+                VectorSceneRenderer.renderBackground(
+                    canvas, width, height, chromaKeyEnabled,
+                    if (showNext) nextScene else prevScene, animTimeSec, bgPreset, parallaxShift
+                )
+                val flashAlpha = ((1f - abs(p * 2f - 1f)) * 255f).toInt().coerceIn(0, 255)
+                shapeFillPaint.color = Color.argb(flashAlpha, 255, 255, 255)
+                canvas.drawRect(0f, 0f, width, height, shapeFillPaint)
+            }
+            SceneTransitionType.SPIN_ZOOM -> {
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, prevScene, animTimeSec, bgPreset, parallaxShift)
+                transitionAlphaPaint.alpha = (ease * 255f).toInt().coerceIn(0, 255)
+                val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
+                val deg = 24f * (1f - ease)
+                val z = 0.78f + 0.22f * ease
+                canvas.translate(width / 2f, height / 2f)
+                canvas.rotate(deg)
+                canvas.scale(z, z)
+                canvas.translate(-width / 2f, -height / 2f)
+                VectorSceneRenderer.renderBackground(canvas, width, height, chromaKeyEnabled, nextScene, animTimeSec, bgPreset, parallaxShift)
+                canvas.restoreToCount(lSave)
+            }
+        }
+    }
 
     private fun resolveFreePropMap(project: StudioProject, timeSec: Float): Map<String, EvaluatedTransform> {
         val map = HashMap<String, EvaluatedTransform>(project.props.size)
@@ -500,7 +812,7 @@ object StudioStageRenderer {
             canvas.translate(-width / 2f, -height / 2f)
         }
 
-        // 1. Active & Outgoing Scene Keyframes + Scene Transitions
+        // 1. Active & Outgoing Scene Keyframes + Centered Middle Scene Transitions
         val sortedScenes = project.sceneKeyframes.sortedBy { it.timestampSec }
         val activeScene: SceneKeyframe? = sortedScenes
             .filter { timeSec >= it.timestampSec && timeSec <= it.timestampSec + it.durationSec }
@@ -508,75 +820,39 @@ object StudioStageRenderer {
             ?: sortedScenes.filter { it.timestampSec <= timeSec }.maxByOrNull { it.timestampSec }
             ?: sortedScenes.firstOrNull()
 
-        val activeIdx = if (activeScene != null) sortedScenes.indexOf(activeScene) else -1
-        val prevScene = if (activeIdx > 0) sortedScenes[activeIdx - 1] else null
-        val transDur = activeScene?.transitionDurationSec?.coerceIn(0.1f, 3.0f) ?: 0.6f
-        val elapsedInScene = if (activeScene != null) timeSec - activeScene.timestampSec else 99f
-        val inTransition = activeScene != null &&
-            prevScene != null &&
-            activeScene.transition != SceneTransitionType.NONE &&
-            elapsedInScene >= 0f &&
-            elapsedInScene < transDur
+        var junctionMatch: Triple<SceneKeyframe, SceneKeyframe, Float>? = null
+        for (i in 1 until sortedScenes.size) {
+            val prev = sortedScenes[i - 1]
+            val next = sortedScenes[i]
+            if (next.transition == SceneTransitionType.NONE) continue
+            val prevEnd = prev.timestampSec + prev.durationSec
+            val seamDur = next.transitionDurationSec.coerceIn(0.12f, 2.5f)
+            val isContiguous = abs(prevEnd - next.timestampSec) <= 0.45f
+            val winStart = if (isContiguous) next.timestampSec - seamDur * 0.5f else next.timestampSec
+            val winEnd = if (isContiguous) next.timestampSec + seamDur * 0.5f else next.timestampSec + seamDur
+            if (timeSec in winStart..winEnd) {
+                val p = ((timeSec - winStart) / (winEnd - winStart).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+                junctionMatch = Triple(prev, next, p)
+                break
+            }
+        }
 
         val parallaxShift = project.cameraPanX
-        if (inTransition && activeScene != null && prevScene != null) {
-            val p = (elapsedInScene / transDur).coerceIn(0f, 1f)
-            when (activeScene.transition) {
-                SceneTransitionType.FADE, SceneTransitionType.CROSS_DISSOLVE -> {
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    transitionAlphaPaint.alpha = (p * 255f).toInt().coerceIn(0, 255)
-                    val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.restoreToCount(lSave)
-                }
-                SceneTransitionType.SLIDE -> {
-                    canvas.save()
-                    canvas.translate(-width * p, 0f)
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.restore()
-                    canvas.save()
-                    canvas.translate(width * (1f - p), 0f)
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.restore()
-                }
-                SceneTransitionType.ZOOM -> {
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    transitionAlphaPaint.alpha = (p * 255f).toInt().coerceIn(0, 255)
-                    val lSave = canvas.saveLayer(0f, 0f, width, height, transitionAlphaPaint)
-                    val z = 0.85f + 0.15f * p
-                    canvas.scale(z, z, width / 2f, height / 2f)
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.restoreToCount(lSave)
-                }
-                SceneTransitionType.WIPE -> {
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, prevScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.save()
-                    canvas.clipRect(0f, 0f, width * p, height)
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                    canvas.restore()
-                }
-                SceneTransitionType.NONE -> {
-                    VectorSceneRenderer.renderBackground(
-                        canvas, width, height, project.chromaKeyEnabled, activeScene, animTimeSec, project.bgPreset, parallaxShift
-                    )
-                }
-            }
+        if (junctionMatch != null) {
+            val (prevSc, nextSc, p) = junctionMatch
+            renderBackgroundTransitionPair(
+                canvas = canvas,
+                width = width,
+                height = height,
+                chromaKeyEnabled = project.chromaKeyEnabled,
+                bgPreset = project.bgPreset,
+                parallaxShift = parallaxShift,
+                animTimeSec = animTimeSec,
+                prevScene = prevSc,
+                nextScene = nextSc,
+                transition = nextSc.transition,
+                pRaw = p
+            )
         } else {
             VectorSceneRenderer.renderBackground(
                 canvas = canvas,
@@ -590,22 +866,52 @@ object StudioStageRenderer {
             )
         }
 
-        // 2. Resolve Parent-Child Links + Character Anchors
+        // 2. Neighbor Maps for Seamless Middle Transitions + Parent-Child Links
+        val sortedVideos = project.videos.sortedBy { it.startTimeSec }
+        val sortedSprites = project.spriteCharacters.sortedBy { it.startTimeSec }
+        val sortedChars = project.characters.sortedBy { it.startTimeSec }
+        val sortedShapes = project.shapes.sortedBy { it.startTimeSec }
+        val sortedProps = project.props.sortedBy { it.startTimeSec }
+        val sortedTexts = project.textOverlays.sortedBy { it.startTimeSec }
+
+        fun <T> computeNeighborMap(items: List<T>, startOf: (T) -> Float, endOf: (T) -> Float, idOf: (T) -> String): Map<String, Pair<Float?, Float?>> {
+            val m = HashMap<String, Pair<Float?, Float?>>(items.size)
+            for (i in items.indices) {
+                val prevEnd = if (i > 0) endOf(items[i - 1]) else null
+                val nextStart = if (i + 1 < items.size) startOf(items[i + 1]) else null
+                m[idOf(items[i])] = prevEnd to nextStart
+            }
+            return m
+        }
+
+        val videoNeighbors = computeNeighborMap(sortedVideos, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+        val spriteNeighbors = computeNeighborMap(sortedSprites, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+        val charNeighbors = computeNeighborMap(sortedChars, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+        val shapeNeighbors = computeNeighborMap(sortedShapes, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+        val propNeighbors = computeNeighborMap(sortedProps, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+        val textNeighbors = computeNeighborMap(sortedTexts, { it.startTimeSec }, { it.endTimeSec }, { it.id })
+
         val freeProps = resolveFreePropMap(project, timeSec)
         val spriteEvalMap = HashMap<String, EvaluatedTransform>()
         val charEvalMap = HashMap<String, EvaluatedTransform>()
         val charAnchors = HashMap<String, ResolvedCharacterAnchors>()
 
         for (sp in project.spriteCharacters) {
-            if (sp.isVisible && timeSec >= sp.startTimeSec && timeSec <= sp.endTimeSec) {
-                val ev = evaluateSpriteWithParent(sp, timeSec, freeProps)
+            if (!sp.isVisible) continue
+            val (prevEnd, nextStart) = spriteNeighbors[sp.id] ?: (null to null)
+            val pass = computeObjectTransitionPass(sp.startTimeSec, sp.endTimeSec, sp.inTransition, sp.outTransition, sp.transitionDurationSec, timeSec, prevEnd, nextStart)
+            if (pass.isVisibleNow) {
+                val ev = evaluateSpriteWithParent(sp, pass.effectiveTimeSec, freeProps)
                 spriteEvalMap[sp.id] = ev
                 charAnchors[sp.id] = ChromaToonsSpriteRig.computeSpriteBoneAnchors(sp, ev, width, height, animTimeSec)
             }
         }
         for (ch in project.characters) {
-            if (ch.isVisible && timeSec >= ch.startTimeSec && timeSec <= ch.endTimeSec) {
-                val ev = evaluateCharWithParent(ch, timeSec, freeProps)
+            if (!ch.isVisible) continue
+            val (prevEnd, nextStart) = charNeighbors[ch.id] ?: (null to null)
+            val pass = computeObjectTransitionPass(ch.startTimeSec, ch.endTimeSec, ch.inTransition, ch.outTransition, ch.transitionDurationSec, timeSec, prevEnd, nextStart)
+            if (pass.isVisibleNow) {
+                val ev = evaluateCharWithParent(ch, pass.effectiveTimeSec, freeProps)
                 charEvalMap[ch.id] = ev
                 charAnchors[ch.id] = VectorCharacterRenderer.computeVectorBoneAnchors(ch, ev, width, height, animTimeSec)
             }
@@ -624,7 +930,7 @@ object StudioStageRenderer {
             )
         }
 
-        // 3. Z-Sorted Scene Layers
+        // 3. Z-Sorted Scene Layers with Object Middle/In/Out Transitions
         val combined = buildList {
             project.videos.forEach { add(RenderableLayer.Video(it)) }
             project.shapes.forEach { add(RenderableLayer.Shape(it)) }
@@ -636,66 +942,111 @@ object StudioStageRenderer {
         for (item in combined) {
             when (item) {
                 is RenderableLayer.Video -> {
-                    renderVideoLayer(
-                        canvas = canvas,
-                        video = item.layer,
-                        stageWidth = width,
-                        stageHeight = height,
-                        timeSec = timeSec,
-                        animTimeSec = animTimeSec,
-                        isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                        exactForExport = exactForExport,
-                        chromaKeyConfig = project.chromaKeyConfig
+                    val v = item.layer
+                    if (!v.isVisible) continue
+                    val (prevEnd, nextStart) = videoNeighbors[v.id] ?: (null to null)
+                    val pass = computeObjectTransitionPass(v.startTimeSec, v.endTimeSec, v.inTransition, v.outTransition, v.transitionDurationSec, timeSec, prevEnd, nextStart)
+                    if (!pass.isVisibleNow) continue
+                    val vEval = ChromaToonsSpriteRig.evaluateActivity(
+                        v.startTimeSec, v.endTimeSec, v.startX, v.startY, v.endX, v.endY,
+                        v.scale, v.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, v.smoothMotion,
+                        v.activityKeyframes, pass.effectiveTimeSec, v.rotationDeg, baseFlippedVertical = v.flippedVertical
                     )
-                }
-                is RenderableLayer.Shape -> {
-                    renderShapeLayer(
-                        canvas = canvas,
-                        shape = item.layer,
-                        stageWidth = width,
-                        stageHeight = height,
-                        timeSec = timeSec,
-                        animTimeSec = animTimeSec,
-                        isSelected = showSelectionOverlay && item.layer.id == activeSelId
-                    )
-                }
-                is RenderableLayer.Char -> {
-                    VectorCharacterRenderer.renderCharacter(
-                        canvas = canvas,
-                        layer = item.layer,
-                        stageWidth = width,
-                        stageHeight = height,
-                        timeSec = timeSec,
-                        audioAmplitude = audioAmplitude,
-                        isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                        animTimeSec = animTimeSec,
-                        overrideEval = charEvalMap[item.layer.id]
-                    )
-                }
-                is RenderableLayer.SpriteChar -> {
-                    ChromaToonsSpriteRig.renderSpriteCharacter(
-                        context = context,
-                        canvas = canvas,
-                        layer = item.layer,
-                        stageWidth = width,
-                        stageHeight = height,
-                        timeSec = timeSec,
-                        animTimeSec = animTimeSec,
-                        audioAmplitude = audioAmplitude,
-                        isSelected = showSelectionOverlay && item.layer.id == activeSelId,
-                        overrideEval = spriteEvalMap[item.layer.id]
-                    )
-                }
-                is RenderableLayer.Prop -> {
-                    if (item.layer.isVisible) {
-                        val propEval = resolvePropWithParent(item.layer, project, timeSec, animTimeSec, freeProps)
-                        VectorSceneRenderer.renderPropLayer(
+                    renderWithObjectTransition(canvas, width, height, vEval.x * width, vEval.y * height, pass) {
+                        renderVideoLayer(
                             canvas = canvas,
-                            prop = item.layer,
+                            video = v,
                             stageWidth = width,
                             stageHeight = height,
-                            timeSec = timeSec,
-                            isSelected = showSelectionOverlay && item.layer.id == activeSelId,
+                            timeSec = pass.effectiveTimeSec,
+                            animTimeSec = animTimeSec,
+                            isSelected = showSelectionOverlay && v.id == activeSelId,
+                            exactForExport = exactForExport,
+                            chromaKeyConfig = project.chromaKeyConfig
+                        )
+                    }
+                }
+                is RenderableLayer.Shape -> {
+                    val s = item.layer
+                    if (!s.isVisible) continue
+                    val (prevEnd, nextStart) = shapeNeighbors[s.id] ?: (null to null)
+                    val pass = computeObjectTransitionPass(s.startTimeSec, s.endTimeSec, s.inTransition, s.outTransition, s.transitionDurationSec, timeSec, prevEnd, nextStart)
+                    if (!pass.isVisibleNow) continue
+                    val sEval = ChromaToonsSpriteRig.evaluateActivity(
+                        s.startTimeSec, s.endTimeSec, s.startX, s.startY, s.endX, s.endY,
+                        s.scale, s.flippedHorizontal, CharacterPose.STANDING, ChromaHandPose.NEUTRAL, false, s.smoothMotion,
+                        s.activityKeyframes, pass.effectiveTimeSec, s.rotationDeg, baseFlippedVertical = s.flippedVertical
+                    )
+                    renderWithObjectTransition(canvas, width, height, sEval.x * width, sEval.y * height, pass) {
+                        renderShapeLayer(
+                            canvas = canvas,
+                            shape = s,
+                            stageWidth = width,
+                            stageHeight = height,
+                            timeSec = pass.effectiveTimeSec,
+                            animTimeSec = animTimeSec,
+                            isSelected = showSelectionOverlay && s.id == activeSelId
+                        )
+                    }
+                }
+                is RenderableLayer.Char -> {
+                    val ch = item.layer
+                    if (!ch.isVisible) continue
+                    val (prevEnd, nextStart) = charNeighbors[ch.id] ?: (null to null)
+                    val pass = computeObjectTransitionPass(ch.startTimeSec, ch.endTimeSec, ch.inTransition, ch.outTransition, ch.transitionDurationSec, timeSec, prevEnd, nextStart)
+                    if (!pass.isVisibleNow) continue
+                    val ev = charEvalMap[ch.id] ?: continue
+                    renderWithObjectTransition(canvas, width, height, ev.x * width, ev.y * height, pass) {
+                        VectorCharacterRenderer.renderCharacter(
+                            canvas = canvas,
+                            layer = ch,
+                            stageWidth = width,
+                            stageHeight = height,
+                            timeSec = pass.effectiveTimeSec,
+                            audioAmplitude = audioAmplitude,
+                            isSelected = showSelectionOverlay && ch.id == activeSelId,
+                            animTimeSec = animTimeSec,
+                            overrideEval = ev
+                        )
+                    }
+                }
+                is RenderableLayer.SpriteChar -> {
+                    val sp = item.layer
+                    if (!sp.isVisible) continue
+                    val (prevEnd, nextStart) = spriteNeighbors[sp.id] ?: (null to null)
+                    val pass = computeObjectTransitionPass(sp.startTimeSec, sp.endTimeSec, sp.inTransition, sp.outTransition, sp.transitionDurationSec, timeSec, prevEnd, nextStart)
+                    if (!pass.isVisibleNow) continue
+                    val ev = spriteEvalMap[sp.id] ?: continue
+                    renderWithObjectTransition(canvas, width, height, ev.x * width, ev.y * height, pass) {
+                        ChromaToonsSpriteRig.renderSpriteCharacter(
+                            context = context,
+                            canvas = canvas,
+                            layer = sp,
+                            stageWidth = width,
+                            stageHeight = height,
+                            timeSec = pass.effectiveTimeSec,
+                            animTimeSec = animTimeSec,
+                            audioAmplitude = audioAmplitude,
+                            isSelected = showSelectionOverlay && sp.id == activeSelId,
+                            overrideEval = ev
+                        )
+                    }
+                }
+                is RenderableLayer.Prop -> {
+                    val pr = item.layer
+                    if (!pr.isVisible) continue
+                    val (prevEnd, nextStart) = propNeighbors[pr.id] ?: (null to null)
+                    val pass = computeObjectTransitionPass(pr.startTimeSec, pr.endTimeSec, pr.inTransition, pr.outTransition, pr.transitionDurationSec, timeSec, prevEnd, nextStart)
+                    if (!pass.isVisibleNow) continue
+                    val propEval = resolvePropWithParent(pr, project, pass.effectiveTimeSec, animTimeSec, freeProps)
+                    renderWithObjectTransition(canvas, width, height, propEval.x * width, propEval.y * height, pass) {
+                        VectorSceneRenderer.renderPropLayer(
+                            canvas = canvas,
+                            prop = pr,
+                            stageWidth = width,
+                            stageHeight = height,
+                            timeSec = pass.effectiveTimeSec,
+                            isSelected = showSelectionOverlay && pr.id == activeSelId,
                             animTimeSec = animTimeSec,
                             overrideEval = propEval,
                             chromaKeyConfig = project.chromaKeyConfig
@@ -705,16 +1056,22 @@ object StudioStageRenderer {
             }
         }
 
-        // 4. Text Overlays & Attached Character Speech Bubbles
+        // 4. Text Overlays & Attached Character Speech Bubbles with Object Transitions
         for (overlay in project.textOverlays) {
-            if (overlay.isVisible) {
-                val attachedHead = overlay.attachedCharacterId?.let { charAnchors[it]?.headNorm }
+            if (!overlay.isVisible) continue
+            val (prevEnd, nextStart) = textNeighbors[overlay.id] ?: (null to null)
+            val pass = computeObjectTransitionPass(overlay.startTimeSec, overlay.endTimeSec, overlay.inTransition, overlay.outTransition, overlay.transitionDurationSec, timeSec, prevEnd, nextStart)
+            if (!pass.isVisibleNow) continue
+            val attachedHead = overlay.attachedCharacterId?.let { charAnchors[it]?.headNorm }
+            val px = ((attachedHead?.first ?: overlay.posX ?: 0.5f)) * width
+            val py = ((attachedHead?.second ?: overlay.posY ?: 0.5f)) * height
+            renderWithObjectTransition(canvas, width, height, px, py, pass) {
                 VectorSceneRenderer.renderTextOverlay(
                     canvas = canvas,
                     overlay = overlay,
                     stageWidth = width,
                     stageHeight = height,
-                    timeSec = timeSec,
+                    timeSec = pass.effectiveTimeSec,
                     isSelected = showSelectionOverlay && overlay.id == activeSelId,
                     animTimeSec = animTimeSec,
                     attachedHeadNorm = attachedHead

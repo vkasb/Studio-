@@ -524,7 +524,7 @@ fun PngFaceRigDialog(
                                                 val bmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(context, selectedSprite.spriteSheetPath)
                                                 ChromaToonsSpriteRig.computeSinglePngPreviewRects(w, h, selectedSprite, bmp).second
                                             } else {
-                                                android.graphics.RectF(w * 0.38f, h * 0.14f, w * 0.62f, h * 0.42f)
+                                                ChromaToonsSpriteRig.computeChromaSheetHeadPreviewRect(w, h, context, selectedSprite)
                                             }
                                             val dx = dragAmount.x / refRect.width().coerceAtLeast(24f)
                                             val dy = dragAmount.y / refRect.height().coerceAtLeast(24f)
@@ -648,13 +648,13 @@ fun PngFaceRigDialog(
                             }
                         }
 
-                        // Head-local wireframe boxes
-                        if (selectedSprite != null && (selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG || selectedSprite.useCustomFacialOverlay)) {
+                        // Head-local wireframe boxes (aligned for both Single PNG and ChromaToons Sheet sprites)
+                        if (selectedSprite != null) {
                             val headRef = if (selectedSprite.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG) {
                                 val bmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(context, selectedSprite.spriteSheetPath)
                                 ChromaToonsSpriteRig.computeSinglePngPreviewRects(size.width, size.height, selectedSprite, bmp).second
                             } else {
-                                android.graphics.RectF(size.width * 0.38f, size.height * 0.14f, size.width * 0.62f, size.height * 0.42f)
+                                ChromaToonsSpriteRig.computeChromaSheetHeadPreviewRect(size.width, size.height, context, selectedSprite)
                             }
                             drawRect(
                                 color = Color.White.copy(alpha = 0.25f),

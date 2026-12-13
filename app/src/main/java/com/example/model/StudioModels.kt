@@ -246,9 +246,16 @@ enum class SceneTransitionType(val label: String) {
     NONE("None"),
     FADE("Fade"),
     CROSS_DISSOLVE("Dissolve"),
-    SLIDE("Slide"),
-    ZOOM("Zoom"),
-    WIPE("Wipe")
+    SLIDE("Slide L"),
+    SLIDE_RIGHT("Slide R"),
+    SLIDE_UP("Slide Up"),
+    SLIDE_DOWN("Slide Down"),
+    ZOOM("Zoom In"),
+    ZOOM_OUT("Zoom Out"),
+    WIPE("Wipe"),
+    CIRCLE_IRIS("Iris"),
+    FLASH_WHITE("Flash"),
+    SPIN_ZOOM("Spin")
 }
 
 enum class CameraShakePreset(val label: String) {
@@ -419,6 +426,9 @@ data class CharacterLayer(
     val autoBlinkEnabled: Boolean = true,
     val linkedVoiceTrackId: String? = null,
     val voiceLanguageTag: String = "hi-IN",
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f,
     val ikOffsets: BoneIkOffsets = BoneIkOffsets(),
     val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
@@ -478,6 +488,9 @@ data class SpriteCharacterLayer(
     val autoBlinkEnabled: Boolean = true,
     val linkedVoiceTrackId: String? = null,
     val voiceLanguageTag: String = "hi-IN",
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f,
     val ikOffsets: BoneIkOffsets = BoneIkOffsets(),
     val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
@@ -518,6 +531,9 @@ data class ShapeLayer(
     val zOrder: Int = 1,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -552,6 +568,9 @@ data class PropLayer(
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f,
     val parentLink: ParentLinkConfig = ParentLinkConfig(),
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
@@ -588,6 +607,9 @@ data class VideoLayer(
     val zOrder: Int = 1,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f,
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -640,7 +662,10 @@ data class TextOverlayItem(
     val attachOffsetY: Float = -0.22f,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
-    val isAutoCaption: Boolean = false
+    val isAutoCaption: Boolean = false,
+    val inTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val outTransition: SceneTransitionType = SceneTransitionType.NONE,
+    val transitionDurationSec: Float = 0.5f
 )
 
 enum class AudioSourceType(val label: String) {

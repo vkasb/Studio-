@@ -88,6 +88,7 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextSecondary
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -391,14 +392,29 @@ fun StudioStageCanvas(
                                     cx + lx * cosA - ly * sinA,
                                     cy + lx * sinA + ly * cosA
                                 )
-                                val corners = listOf(
+                                val rawCorners = listOf(
                                     localToScreen(-hw, -hh),
                                     localToScreen(hw, -hh),
                                     localToScreen(hw, hh),
                                     localToScreen(-hw, hh)
                                 )
-                                val rotKnob = localToScreen(0f, -hh - rotStemPx)
-                                return Offset(cx, cy) to (corners + rotKnob)
+                                val rawRotKnob = localToScreen(0f, -hh - rotStemPx)
+                                if (abs(bounds.rotationDeg) < 1f && w > 24f && h > 24f) {
+                                    val pad = (rotStemPx * 0.15f).coerceIn(6f, 16f)
+                                    val minX = minOf(rawCorners[0].x, rawCorners[2].x).coerceIn(pad, w - pad * 2f)
+                                    val maxX = maxOf(rawCorners[0].x, rawCorners[2].x).coerceIn(minX + pad, w - pad)
+                                    val minY = minOf(rawCorners[0].y, rawCorners[2].y).coerceIn(pad, h - pad * 2f)
+                                    val maxY = maxOf(rawCorners[0].y, rawCorners[2].y).coerceIn(minY + pad, h - pad)
+                                    val clampedCorners = listOf(
+                                        Offset(minX, minY),
+                                        Offset(maxX, minY),
+                                        Offset(maxX, maxY),
+                                        Offset(minX, maxY)
+                                    )
+                                    val clampedRotKnob = Offset((minX + maxX) * 0.5f, (minY - rotStemPx).coerceAtLeast(pad * 2f))
+                                    return Offset(cx, cy) to (clampedCorners + clampedRotKnob)
+                                }
+                                return Offset(cx, cy) to (rawCorners + rawRotKnob)
                             }
 
                             val initialBounds = curSelectedBounds
@@ -597,10 +613,22 @@ fun StudioStageCanvas(
                             cy + lx * sinA + ly * cosA
                         )
 
-                        val tl = pt(-hw, -hh)
-                        val tr = pt(hw, -hh)
-                        val br = pt(hw, hh)
-                        val bl = pt(-hw, hh)
+                        val rawTl = pt(-hw, -hh)
+                        val rawTr = pt(hw, -hh)
+                        val rawBr = pt(hw, hh)
+                        val rawBl = pt(-hw, hh)
+
+                        val isUnrotated = abs(bounds.rotationDeg) < 1f && size.width > 24f && size.height > 24f
+                        val pad = 4.dp.toPx()
+                        val minX = minOf(rawTl.x, rawBr.x).coerceIn(pad, (size.width - pad * 2f).coerceAtLeast(pad))
+                        val maxX = maxOf(rawTl.x, rawBr.x).coerceIn(minX + pad, (size.width - pad).coerceAtLeast(minX + pad))
+                        val minY = minOf(rawTl.y, rawBr.y).coerceIn(pad, (size.height - pad * 2f).coerceAtLeast(pad))
+                        val maxY = maxOf(rawTl.y, rawBr.y).coerceIn(minY + pad, (size.height - pad).coerceAtLeast(minY + pad))
+
+                        val tl = if (isUnrotated) Offset(minX, minY) else rawTl
+                        val tr = if (isUnrotated) Offset(maxX, minY) else rawTr
+                        val br = if (isUnrotated) Offset(maxX, maxY) else rawBr
+                        val bl = if (isUnrotated) Offset(minX, maxY) else rawBl
                         val borderPath = Path().apply {
                             moveTo(tl.x, tl.y)
                             lineTo(tr.x, tr.y)
@@ -613,8 +641,12 @@ fun StudioStageCanvas(
                         drawPath(path = borderPath, color = boxColor, style = Stroke(width = 2.dp.toPx()))
 
                         if (!bounds.isLocked) {
-                            val topMid = pt(0f, -hh)
-                            val rotKnob = pt(0f, -hh - rotStemPx)
+                            val topMid = if (isUnrotated) Offset((minX + maxX) * 0.5f, minY) else pt(0f, -hh)
+                            val rotKnob = if (isUnrotated) {
+                                Offset((minX + maxX) * 0.5f, (minY - rotStemPx).coerceAtLeast(10.dp.toPx()))
+                            } else {
+                                pt(0f, -hh - rotStemPx)
+                            }
                             drawLine(color = CyanSecondary, start = topMid, end = rotKnob, strokeWidth = 2.dp.toPx())
                             drawCircle(color = Color.White, radius = 9.dp.toPx(), center = rotKnob)
                             drawCircle(color = CyanSecondary, radius = 6.5.dp.toPx(), center = rotKnob)

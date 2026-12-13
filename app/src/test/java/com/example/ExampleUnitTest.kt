@@ -3,6 +3,7 @@ package com.example
 import com.example.data.local.BuiltInCatalog
 import com.example.engine.AudioMixerAndTtsEngine
 import com.example.engine.ChromaToonsSpriteRig
+import com.example.engine.StudioStageRenderer
 import com.example.engine.VideoFrameExtractor
 import com.example.model.ActivityKeyframe
 import com.example.model.AspectRatioMode
@@ -14,6 +15,8 @@ import com.example.model.ChromaHandPose
 import com.example.model.LayerAnimationType
 import com.example.model.ProjectCategory
 import com.example.model.SceneKeyframe
+import com.example.model.SceneTransitionType
+import com.example.model.SpriteCharacterLayer
 import com.example.model.StudioProject
 import com.example.model.TextFontFamily
 import com.example.model.TextOverlayItem
@@ -21,6 +24,8 @@ import com.example.model.TextTrackType
 import com.example.model.VectorShapeKind
 import com.example.model.VideoLayer
 import com.example.model.VoiceChangerPreset
+import com.example.ui.studio.TimelinePackableSpan
+import com.example.ui.studio.packTimelineLanes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -626,6 +631,19 @@ class ExampleUnitTest {
         assertEquals(12, sheetStats.significantIslands)
         assertTrue(sheetStats.largestIslandFrac < 0.25f)
         assertTrue(ChromaToonsSpriteRig.isMultiPartLayoutFromStats(sheetStats))
+
+        // 3) Saree / cape / robe ChromaToons sheet where flowing torso dominates (~62% of opaque pixels)
+        val sareeStats = com.example.engine.PngComponentStats(
+            significantIslands = 10,
+            totalOpaquePixels = 5000,
+            largestIslandFrac = 0.62f,
+            contentLeftFrac = 0.05f,
+            contentTopFrac = 0.01f,
+            contentRightFrac = 0.94f,
+            contentBottomFrac = 0.95f
+        )
+        assertTrue(ChromaToonsSpriteRig.isMultiPartLayoutFromStats(sareeStats, zonesHit = 4, leftGutterOcc = 0.04f))
+        assertTrue(ChromaToonsSpriteRig.isMultiPartLayoutFromStats(sareeStats))
     }
 
     @Test
@@ -675,6 +693,120 @@ class ExampleUnitTest {
         assertFalse(atDrop.parentAttached)
         assertEquals(CharacterPose.WAVE, atDrop.pose)
         assertEquals(0.8f, atDrop.ikOffsets.rightHandDx, 0.01f)
+    }
+
+    @Test
+    fun `scene transition types and foreground layer transition fields serialize with defaults`() {
+        assertEquals(13, SceneTransitionType.entries.size)
+        assertTrue(SceneTransitionType.entries.contains(SceneTransitionType.CROSS_DISSOLVE))
+        assertTrue(SceneTransitionType.entries.contains(SceneTransitionType.CIRCLE_IRIS))
+        assertTrue(SceneTransitionType.entries.contains(SceneTransitionType.FLASH_WHITE))
+        assertTrue(SceneTransitionType.entries.contains(SceneTransitionType.SPIN_ZOOM))
+
+        val sp = SpriteCharacterLayer(id = "sp_tr", name = "Hero", spriteSheetPath = "bundled:sample_queen")
+        assertEquals(SceneTransitionType.NONE, sp.inTransition)
+        assertEquals(SceneTransitionType.NONE, sp.outTransition)
+        assertEquals(0.5f, sp.transitionDurationSec, 0.001f)
+    }
+
+    @Test
+    fun `object middle transition pass cross-blends across seam without dropping frames`() {
+        val leftAtSeam = StudioStageRenderer.computeObjectTransitionPass(
+            startTimeSec = 0f,
+            endTimeSec = 5f,
+            inTransition = SceneTransitionType.NONE,
+            outTransition = SceneTransitionType.FADE,
+            transitionDurationSec = 1.0f,
+            timeSec = 5.2f,
+            prevEndTimeSec = null,
+            nextStartTimeSec = 5f
+        )
+        assertTrue(leftAtSeam.isVisibleNow)
+        assertTrue(leftAtSeam.isOutgoing)
+        assertEquals(SceneTransitionType.FADE, leftAtSeam.activeTransition)
+        assertEquals(5.0f, leftAtSeam.effectiveTimeSec, 0.001f)
+        assertEquals(0.7f, leftAtSeam.progress, 0.01f)
+
+        val rightAtSeam = StudioStageRenderer.computeObjectTransitionPass(
+            startTimeSec = 5f,
+            endTimeSec = 10f,
+            inTransition = SceneTransitionType.FADE,
+            outTransition = SceneTransitionType.NONE,
+            transitionDurationSec = 1.0f,
+            timeSec = 4.8f,
+            prevEndTimeSec = 5f,
+            nextStartTimeSec = null
+        )
+        assertTrue(rightAtSeam.isVisibleNow)
+        assertFalse(rightAtSeam.isOutgoing)
+        assertEquals(SceneTransitionType.FADE, rightAtSeam.activeTransition)
+        assertEquals(5.0f, rightAtSeam.effectiveTimeSec, 0.001f)
+        assertEquals(0.3f, rightAtSeam.progress, 0.01f)
+
+        val standaloneIn = StudioStageRenderer.computeObjectTransitionPass(
+            startTimeSec = 2f,
+            endTimeSec = 8f,
+            inTransition = SceneTransitionType.ZOOM,
+            outTransition = SceneTransitionType.NONE,
+            transitionDurationSec = 0.8f,
+            timeSec = 2.4f,
+            prevEndTimeSec = null,
+            nextStartTimeSec = null
+        )
+        assertTrue(standaloneIn.isVisibleNow)
+        assertFalse(standaloneIn.isOutgoing)
+        assertEquals(0.5f, standaloneIn.progress, 0.01f)
+    }
+
+    @Test
+    fun `chroma toons valley splitter and thin divider line filter clean grid crops`() {
+        val rowCounts = IntArray(100) { r ->
+            when {
+                r in 47..49 -> 0
+                r in 40..55 -> 12
+                else -> 40
+            }
+        }
+        val bestSplit = ChromaToonsSpriteRig.findBestSplitRowByValley(rowCounts, 36, 66)
+        assertTrue("Expected split inside valley 47..49, got $bestSplit", bestSplit in 47..49)
+
+        val gw = 60
+        val gh = 60
+        val grid = BooleanArray(gw * gh)
+        for (y in 14..46) {
+            for (x in 18..40) {
+                grid[y * gw + x] = true
+            }
+        }
+        for (y in 2..57) {
+            for (x in 58..59) {
+                grid[y * gw + x] = true
+            }
+        }
+        val keep = ChromaToonsSpriteRig.identifyKeepComponentsInGrid(gw, gh, grid)!!
+        assertTrue(keep.keepMinX >= 18)
+        assertTrue("Thin divider line should be stripped; keepMaxX=${keep.keepMaxX}", keep.keepMaxX <= 40)
+    }
+
+    @Test
+    fun `capcut lane packer keeps split sequential clips on one lane and stacks overlaps`() {
+        val packedSplit = packTimelineLanes(
+            listOf(
+                TimelinePackableSpan("part1", "CHROMA_CHARACTER", 0f, 5f),
+                TimelinePackableSpan("part2", "CHROMA_CHARACTER", 5f, 10f),
+                TimelinePackableSpan("part3", "CHROMA_CHARACTER", 10f, 15f)
+            )
+        )
+        assertEquals(1, packedSplit.size)
+        assertEquals(listOf("part1", "part2", "part3"), packedSplit.first().map { it.id })
+
+        val packedOverlap = packTimelineLanes(
+            listOf(
+                TimelinePackableSpan("a", "CHROMA_CHARACTER", 0f, 8f),
+                TimelinePackableSpan("b", "CHROMA_CHARACTER", 2f, 10f)
+            )
+        )
+        assertEquals(2, packedOverlap.size)
     }
 }
 

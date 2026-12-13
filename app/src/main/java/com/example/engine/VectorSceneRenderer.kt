@@ -36,7 +36,7 @@ object VectorSceneRenderer {
         }
     }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -372,8 +372,8 @@ object VectorSceneRenderer {
                     val srcW = (srcRect.width()).coerceAtLeast(1).toFloat()
                     val srcH = (srcRect.height()).coerceAtLeast(1).toFloat()
                     val aspect = srcW / srcH
-                    val drawW = baseSize * 1.4f * aspect.coerceIn(0.4f, 2.2f)
-                    val drawH = baseSize * 1.4f
+                    val drawW = baseSize * 1.45f * aspect.coerceIn(0.25f, 4.0f)
+                    val drawH = baseSize * 1.45f
                     canvas.drawBitmap(
                         bmp,
                         srcRect,

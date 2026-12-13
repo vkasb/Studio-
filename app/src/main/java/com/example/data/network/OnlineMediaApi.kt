@@ -26,7 +26,9 @@ data class OpenverseImageItem(
     val license: String? = null,
     val url: String? = null,
     val thumbnail: String? = null,
-    val filetype: String? = null
+    val filetype: String? = null,
+    val width: Int? = null,
+    val height: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -87,6 +89,9 @@ data class WikimediaImageInfo(
     val url: String? = null,
     val thumburl: String? = null,
     val mime: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val size: Int? = null,
     val extmetadata: Map<String, WikimediaMetaField>? = null
 )
 

@@ -74,12 +74,14 @@ import com.example.ui.studio.LayerMotionInspectorDialog
 import com.example.ui.studio.MultiFormatExportSheetContent
 import com.example.ui.studio.NewProjectModalContent
 import com.example.ui.studio.OnlineMediaSearchSheetContent
+import com.example.ui.studio.PngFaceRigDialog
 import com.example.ui.studio.ProjectsManagerSheetContent
 import com.example.ui.studio.ScenesAndPropsSheetContent
 import com.example.ui.studio.StudioHomeScreen
 import com.example.ui.studio.StudioStageCanvas
 import com.example.ui.studio.TextOverlaySheetContent
 import com.example.ui.studio.TimelineEditorPanel
+import com.example.ui.studio.VoiceToCharacterDialog
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioVoid
@@ -90,6 +92,7 @@ import com.example.viewmodel.StudioViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.engine.configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             VectorStudioTheme {
@@ -128,8 +131,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     val apiTestStatus by vm.apiTestStatus.collectAsStateWithLifecycle()
     val onlineImages by vm.onlineImages.collectAsStateWithLifecycle()
     val onlineAudio by vm.onlineAudio.collectAsStateWithLifecycle()
+    val onlineSearchCategory by vm.onlineSearchCategory.collectAsStateWithLifecycle()
     val isSearchingOnline by vm.isSearchingOnline.collectAsStateWithLifecycle()
     val downloadingId by vm.downloadingAssetId.collectAsStateWithLifecycle()
+    val onlineDownloadProgress by vm.onlineDownloadProgress.collectAsStateWithLifecycle()
+    val onlineDownloadError by vm.onlineDownloadError.collectAsStateWithLifecycle()
     val previewingAudioUrl by vm.previewingAudioUrl.collectAsStateWithLifecycle()
     val cachedAssets by vm.cachedAssets.collectAsStateWithLifecycle()
     val savedProjects by vm.savedProjects.collectAsStateWithLifecycle()
@@ -137,9 +143,13 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
     val exportProgress by vm.exportProgress.collectAsStateWithLifecycle()
     val exportStatus by vm.exportStatus.collectAsStateWithLifecycle()
     val lastExportResult by vm.lastExportResult.collectAsStateWithLifecycle()
+    val isGeneratingVoiceAnim by vm.isGeneratingVoiceAnim.collectAsStateWithLifecycle()
+    val voiceAnimStatus by vm.voiceAnimStatus.collectAsStateWithLifecycle()
     val toastMsg by vm.toastMessage.collectAsStateWithLifecycle()
 
     var showMotionInspectorDialog by remember { mutableStateOf(false) }
+    var showVoiceAnimDialog by remember { mutableStateOf(false) }
+    var showFaceRigDialog by remember { mutableStateOf(false) }
     var requestedBottomTool by remember { mutableStateOf<BottomEditorTool?>(null) }
     var previewAnimSec by remember { mutableFloatStateOf(0f) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -211,8 +221,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             apiTestStatus = apiTestStatus,
                             onlineImages = onlineImages,
                             onlineAudio = onlineAudio,
+                            onlineSearchCategory = onlineSearchCategory,
                             isSearchingOnline = isSearchingOnline,
                             downloadingId = downloadingId,
+                            onlineDownloadProgress = onlineDownloadProgress,
+                            onlineDownloadError = onlineDownloadError,
                             previewingAudioUrl = previewingAudioUrl,
                             cachedAssets = cachedAssets,
                             savedProjects = savedProjects,
@@ -243,7 +256,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                     sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking,
                     sp.smoothMotion, sp.activityKeyframes, playheadSec
                 )
-                ev.isSpeaking || ev.pose !in staticPoses
+                ev.isSpeaking || ev.speakEnergy > 0.02f || ev.pose !in staticPoses
             }
         } || project.characters.any { ch ->
             if (!ch.isVisible) false
@@ -253,7 +266,7 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                     ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking,
                     ch.smoothMotion, ch.activityKeyframes, playheadSec
                 )
-                ev.isSpeaking || ev.pose !in staticPoses
+                ev.isSpeaking || ev.speakEnergy > 0.02f || ev.pose !in staticPoses
             }
         }
     }
@@ -585,7 +598,9 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             onUpdateAudioTrack = vm::updateAudioTrack,
                             onToggleAudioMute = vm::toggleAudioMute,
                             onApplyVoicePreset = vm::applyVoiceChangerPreset,
-                            onSyncAudioWithCharacter = vm::syncAudioWithCharacter
+                            onSyncAudioWithCharacter = vm::syncAudioWithCharacter,
+                            onOpenVoiceAnimDialog = { showVoiceAnimDialog = true },
+                            onOpenFaceRigDialog = { showFaceRigDialog = true }
                         )
                     }
 
@@ -609,8 +624,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                             apiTestStatus = apiTestStatus,
                             onlineImages = onlineImages,
                             onlineAudio = onlineAudio,
+                            onlineSearchCategory = onlineSearchCategory,
                             isSearchingOnline = isSearchingOnline,
                             downloadingId = downloadingId,
+                            onlineDownloadProgress = onlineDownloadProgress,
+                            onlineDownloadError = onlineDownloadError,
                             previewingAudioUrl = previewingAudioUrl,
                             cachedAssets = cachedAssets,
                             savedProjects = savedProjects,
@@ -730,7 +748,9 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                         onUpdateAudioTrack = vm::updateAudioTrack,
                         onToggleAudioMute = vm::toggleAudioMute,
                         onApplyVoicePreset = vm::applyVoiceChangerPreset,
-                        onSyncAudioWithCharacter = vm::syncAudioWithCharacter
+                        onSyncAudioWithCharacter = vm::syncAudioWithCharacter,
+                        onOpenVoiceAnimDialog = { showVoiceAnimDialog = true },
+                        onOpenFaceRigDialog = { showFaceRigDialog = true }
                     )
                 }
 
@@ -761,8 +781,11 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
                                 apiTestStatus = apiTestStatus,
                                 onlineImages = onlineImages,
                                 onlineAudio = onlineAudio,
+                                onlineSearchCategory = onlineSearchCategory,
                                 isSearchingOnline = isSearchingOnline,
                                 downloadingId = downloadingId,
+                                onlineDownloadProgress = onlineDownloadProgress,
+                                onlineDownloadError = onlineDownloadError,
                                 previewingAudioUrl = previewingAudioUrl,
                                 cachedAssets = cachedAssets,
                                 savedProjects = savedProjects,
@@ -794,6 +817,38 @@ fun VectorStudioApp(vm: StudioViewModel = viewModel()) {
             onDismiss = { showMotionInspectorDialog = false }
         )
     }
+
+    if (showVoiceAnimDialog && (selectedSprite != null || selectedChar != null)) {
+        VoiceToCharacterDialog(
+            project = project,
+            selectedSprite = selectedSprite,
+            selectedChar = selectedChar,
+            isRecordingMic = isRecordingMic,
+            micRecordSec = micRecordSec,
+            audioAmplitude = audioAmplitude,
+            isGeneratingVoiceAnim = isGeneratingVoiceAnim,
+            voiceAnimStatus = voiceAnimStatus,
+            onStartVoiceRecording = vm::startVoiceToCharacterRecording,
+            onStopVoiceRecordingAndAnimate = vm::stopVoiceToCharacterRecordingAndAnimate,
+            onGenerateFromAudioTrack = vm::generateVoiceAnimationFromTrack,
+            onRegenerateVoiceAnim = vm::regenerateVoiceAnimation,
+            onClearVoiceAnimStatus = vm::clearVoiceAnimStatus,
+            onDismiss = { showVoiceAnimDialog = false }
+        )
+    }
+
+    if (showFaceRigDialog && (selectedSprite != null || selectedChar != null)) {
+        PngFaceRigDialog(
+            selectedSprite = selectedSprite,
+            selectedChar = selectedChar,
+            onUpdateSprite = vm::updateSelectedSpriteCharacter,
+            onUpdateCharacter = vm::updateSelectedCharacter,
+            onImportCustomViseme = vm::importCustomVisemePng,
+            onClearCustomViseme = vm::clearCustomVisemePng,
+            onSnapshotKeyframe = vm::snapshotActivityKeyframeAtCurrentTime,
+            onDismiss = { showFaceRigDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -811,8 +866,11 @@ private fun StudioSheetHostContent(
     apiTestStatus: String?,
     onlineImages: List<com.example.model.OnlineMediaResult>,
     onlineAudio: List<com.example.model.OnlineMediaResult>,
+    onlineSearchCategory: com.example.model.OnlineAssetCategory,
     isSearchingOnline: Boolean,
     downloadingId: String?,
+    onlineDownloadProgress: Float,
+    onlineDownloadError: String?,
     previewingAudioUrl: String?,
     cachedAssets: List<com.example.data.local.CachedAssetEntity>,
     savedProjects: List<com.example.model.StudioProject>,
@@ -832,13 +890,17 @@ private fun StudioSheetHostContent(
             onlineImages = onlineImages,
             onlineAudio = onlineAudio,
             cachedAssets = cachedAssets,
+            selectedCategory = onlineSearchCategory,
             isSearching = isSearchingOnline,
             downloadingId = downloadingId,
+            downloadProgress = onlineDownloadProgress,
+            downloadError = onlineDownloadError,
             previewingAudioUrl = previewingAudioUrl,
             onSearchImages = vm::searchOnlineImages,
             onSearchAudio = vm::searchOnlineAudio,
             onToggleAudioPreview = vm::toggleOnlineAudioPreview,
             onDownloadAndImport = vm::downloadAndImportOnlineAsset,
+            onClearDownloadError = vm::clearOnlineDownloadError,
             onApplyCachedAsset = vm::applyCachedAsset
         )
         StudioSheetTab.AUDIO_TTS -> AudioAndTtsSheetContent(

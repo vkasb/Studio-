@@ -455,5 +455,136 @@ class ExampleUnitTest {
         assertEquals(stageW * 0.75f, afterSx, 0.5f)
         assertEquals(stageH * 0.25f, afterSy, 0.5f)
     }
+
+    @Test
+    fun `voice to character DSP produces visemes eye blinks eyebrows head motion and distinct regenerate seeds`() {
+        val sampleRate = 16000
+        // 4 seconds: 1s voiced loud sine + 0.8s silence + 2.2s varied speech frequencies
+        val totalSamples = sampleRate * 4
+        val pcm = ShortArray(totalSamples) { idx ->
+            val t = idx.toFloat() / sampleRate.toFloat()
+            when {
+                t < 1.0f -> (sin(2.0 * PI * 320.0 * t) * 22000.0).toInt().toShort()
+                t < 1.8f -> 0
+                else -> (sin(2.0 * PI * 1400.0 * t) * 16000.0 + sin(2.0 * PI * 280.0 * t) * 8000.0).toInt().toShort()
+            }
+        }
+
+        val keysSeed0 = com.example.engine.VoiceToAnimationEngine.analyzePcmSamplesForAnimation(
+            samples = pcm,
+            sampleRate = sampleRate,
+            trackStartTimeSec = 1.0f,
+            baseX = 0.5f,
+            baseY = 0.62f,
+            baseScale = 1.0f,
+            baseRotationDeg = 0f,
+            baseFlipped = false,
+            variationSeed = 0
+        )
+        assertTrue(keysSeed0.size >= 30)
+        assertTrue("Expected blinks in 4s speech", keysSeed0.any { it.eyeBlink >= 0.9f })
+        assertTrue("Expected non-closed speech visemes", keysSeed0.any { it.viseme != com.example.model.MouthViseme.CLOSED && it.isSpeaking })
+        assertTrue("Expected closed viseme during silence gap", keysSeed0.any { !it.isSpeaking && it.viseme == com.example.model.MouthViseme.CLOSED })
+        assertTrue("Expected eyebrow raise on emphasis", keysSeed0.any { it.eyebrowRaise > 0.2f })
+        assertTrue("Expected head tilt motion", keysSeed0.any { abs(it.headTiltDeg) > 1.0f })
+
+        val keysSeed1 = com.example.engine.VoiceToAnimationEngine.analyzePcmSamplesForAnimation(
+            samples = pcm,
+            sampleRate = sampleRate,
+            trackStartTimeSec = 1.0f,
+            baseX = 0.5f,
+            baseY = 0.62f,
+            baseScale = 1.0f,
+            baseRotationDeg = 0f,
+            baseFlipped = false,
+            variationSeed = 1
+        )
+        assertTrue(
+            "Regenerate variationSeed should alter eye gaze choreography",
+            keysSeed0.zip(keysSeed1).any { (a, b) -> abs(a.eyeGazeX - b.eyeGazeX) > 0.05f }
+        )
+    }
+
+    @Test
+    fun `firebase AI choreography JSON parses accurately and PNG face rig interpolates cleanly`() {
+        val sampleJson = """
+            {
+              "overallEmotion": "HAPPY",
+              "detectedLanguage": "hi-IN",
+              "summaryLine": "Cheerful Hindi storytelling",
+              "beats": [
+                {
+                  "startSec": 0.0,
+                  "endSec": 2.4,
+                  "emotion": "SURPRISED",
+                  "eyebrowRaise": 0.65,
+                  "eyebrowTiltDeg": 8.0,
+                  "headTiltDeg": -5.5,
+                  "eyeGazeX": 0.4,
+                  "eyeGazeY": -0.2,
+                  "pose": "TALK",
+                  "handPose": "RAISED"
+                }
+              ]
+            }
+        """.trimIndent()
+        val (overall, beats) = com.example.engine.VoiceToAnimationEngine.parseAiChoreographyJson(sampleJson)
+        assertEquals(com.example.model.CharacterEmotion.HAPPY, overall)
+        assertEquals(1, beats.size)
+        assertEquals(com.example.model.CharacterEmotion.SURPRISED, beats[0].emotion)
+        assertEquals(0.65f, beats[0].eyebrowRaise, 0.001f)
+        assertEquals(ChromaHandPose.RAISED, beats[0].handPose)
+
+        val clamped = ChromaToonsSpriteRig.clampFaceRect(
+            com.example.model.NormalizedFaceRect(x = -0.2f, y = 1.3f, w = 0.99f, h = 0.01f)
+        )
+        assertEquals(0.08f, clamped.x, 0.001f)
+        assertEquals(0.95f, clamped.y, 0.001f)
+        assertEquals(0.70f, clamped.w, 0.001f)
+        assertEquals(0.04f, clamped.h, 0.001f)
+
+        val kfs = listOf(
+            ActivityKeyframe(
+                timeSec = 0f, x = 0.5f, y = 0.6f,
+                viseme = com.example.model.MouthViseme.CLOSED,
+                eyeBlink = 0f, eyeGazeX = -0.5f, eyebrowRaise = 0f, headTiltDeg = -4f
+            ),
+            ActivityKeyframe(
+                timeSec = 2f, x = 0.5f, y = 0.6f,
+                viseme = com.example.model.MouthViseme.WIDE_OPEN,
+                eyeBlink = 1f, eyeGazeX = 0.5f, eyebrowRaise = 0.8f, headTiltDeg = 6f
+            )
+        )
+        val mid = ChromaToonsSpriteRig.evaluateActivity(
+            0f, 5f, 0.5f, 0.6f, 0.5f, 0.6f, 1f, false,
+            CharacterPose.TALK, ChromaHandPose.NEUTRAL, true, false, kfs, 1.0f
+        )
+        assertEquals(0.5f, mid.eyeBlink, 0.01f)
+        assertEquals(0.0f, mid.eyeGazeX, 0.01f)
+        assertEquals(0.4f, mid.eyebrowRaise, 0.01f)
+        assertEquals(1.0f, mid.headTiltDeg, 0.05f)
+    }
+
+    @Test
+    fun `online image URL selector keeps full resolution raster URL and upscales SVG to 2048px`() {
+        val rasterOriginal = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Hero.png"
+        val rasterThumb = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Hero.png/320px-Hero.png"
+        assertEquals(
+            rasterOriginal,
+            com.example.data.network.MediaDownloadRepository.selectBestOriginalImageUrl(
+                "image/png", rasterOriginal, rasterThumb
+            )
+        )
+
+        val svgOriginal = "https://upload.wikimedia.org/wikipedia/commons/b/bc/Tree.svg"
+        val svgThumb = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bc/Tree.svg/320px-Tree.svg.png"
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bc/Tree.svg/2048px-Tree.svg.png",
+            com.example.data.network.MediaDownloadRepository.selectBestOriginalImageUrl(
+                "image/svg+xml", svgOriginal, svgThumb
+            )
+        )
+    }
 }
+
 

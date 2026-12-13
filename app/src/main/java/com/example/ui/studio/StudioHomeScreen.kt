@@ -78,7 +78,7 @@ fun StudioHomeScreen(
     onDeleteProject: (String) -> Unit,
     onOpenApiHub: () -> Unit
 ) {
-    val projectsToShow = if (savedProjects.isEmpty()) listOf(currentProject) else savedProjects
+    val projectsToShow = savedProjects
 
     Scaffold(
         containerColor = StudioVoid,
@@ -127,6 +127,12 @@ fun StudioHomeScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = { onCreateNewWithCategory(ProjectCategory.CARTOON_STORY) },
+                        modifier = Modifier.testTag("home_new_project_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Create New Project", tint = Color(0xFF00D67D))
+                    }
+                    IconButton(
                         onClick = onOpenApiHub,
                         modifier = Modifier.testTag("home_api_hub_btn")
                     ) {
@@ -144,49 +150,6 @@ fun StudioHomeScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Create Project Card
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF181D2E),
-                    border = BorderStroke(1.dp, Color(0xFF00D67D).copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Create Unlimited 2D Animated Videos",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Multi-track magnetic timeline • Chroma Toons PNG rig • Voice Changer & Hindi/English Auto-Captions",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        Button(
-                            onClick = { onCreateNewWithCategory(ProjectCategory.CARTOON_STORY) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF00D67D),
-                                contentColor = Color(0xFF0B1018)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("home_new_project_btn")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create New Project", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
             // Category Quick-Start Cards
             item {
                 Text(
@@ -279,6 +242,47 @@ fun StudioHomeScreen(
                 }
             }
 
+            if (projectsToShow.isEmpty()) {
+                item {
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "No saved projects yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Pick a category above or tap Create New Project to start animating.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            Button(
+                                onClick = { onCreateNewWithCategory(ProjectCategory.CARTOON_STORY) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF00D67D),
+                                    contentColor = Color(0xFF0B1018)
+                                ),
+                                modifier = Modifier.testTag("home_empty_create_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Create New Project", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             items(projectsToShow, key = { it.id }) { proj ->
                 Surface(
                     color = StudioSurfaceElevated,
@@ -335,13 +339,11 @@ fun StudioHomeScreen(
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate Project", tint = TextSecondary, modifier = Modifier.size(18.dp))
                         }
-                        if (projectsToShow.size > 1) {
-                            IconButton(
-                                onClick = { onDeleteProject(proj.id) },
-                                modifier = Modifier.size(40.dp).testTag("delete_proj_${proj.id}")
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Project", tint = CrimsonError, modifier = Modifier.size(18.dp))
-                            }
+                        IconButton(
+                            onClick = { onDeleteProject(proj.id) },
+                            modifier = Modifier.size(40.dp).testTag("delete_proj_${proj.id}")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Project", tint = CrimsonError, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

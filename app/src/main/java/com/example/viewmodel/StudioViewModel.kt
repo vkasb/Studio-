@@ -21,6 +21,7 @@ import com.example.engine.TimelineAndCameraMath
 import com.example.engine.TimelineSpanItem
 import com.example.engine.VideoExporter
 import com.example.engine.VideoFrameExtractor
+import com.example.engine.VoiceToAnimationEngine
 import com.example.model.ActivityKeyframe
 import com.example.model.AspectRatioMode
 import com.example.model.AudioSourceType
@@ -36,7 +37,10 @@ import com.example.model.ChromaHandPose
 import com.example.model.CustomApiConnection
 import com.example.model.ExportFormat
 import com.example.model.ExportResolutionPreset
+import com.example.model.MouthViseme
+import com.example.model.OnlineAssetCategory
 import com.example.model.OnlineMediaResult
+import com.example.model.PngRigMode
 import com.example.model.ProjectCategory
 import com.example.model.PropLayer
 import com.example.model.PropSourceType
@@ -185,11 +189,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _onlineAudio = MutableStateFlow<List<OnlineMediaResult>>(emptyList())
     val onlineAudio: StateFlow<List<OnlineMediaResult>> = _onlineAudio.asStateFlow()
 
+    private val _onlineSearchCategory = MutableStateFlow(OnlineAssetCategory.ALL)
+    val onlineSearchCategory: StateFlow<OnlineAssetCategory> = _onlineSearchCategory.asStateFlow()
+
     private val _isSearchingOnline = MutableStateFlow(false)
     val isSearchingOnline: StateFlow<Boolean> = _isSearchingOnline.asStateFlow()
 
     private val _downloadingAssetId = MutableStateFlow<String?>(null)
     val downloadingAssetId: StateFlow<String?> = _downloadingAssetId.asStateFlow()
+
+    private val _onlineDownloadProgress = MutableStateFlow(0f)
+    val onlineDownloadProgress: StateFlow<Float> = _onlineDownloadProgress.asStateFlow()
+
+    private val _onlineDownloadError = MutableStateFlow<String?>(null)
+    val onlineDownloadError: StateFlow<String?> = _onlineDownloadError.asStateFlow()
 
     private val _previewingAudioUrl = MutableStateFlow<String?>(null)
     val previewingAudioUrl: StateFlow<String?> = _previewingAudioUrl.asStateFlow()
@@ -201,6 +214,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isChangingVoice = MutableStateFlow(false)
     val isChangingVoice: StateFlow<Boolean> = _isChangingVoice.asStateFlow()
+
+    private val _isGeneratingVoiceAnim = MutableStateFlow(false)
+    val isGeneratingVoiceAnim: StateFlow<Boolean> = _isGeneratingVoiceAnim.asStateFlow()
+
+    private val _voiceAnimStatus = MutableStateFlow<String?>(null)
+    val voiceAnimStatus: StateFlow<String?> = _voiceAnimStatus.asStateFlow()
+
+    private val _voiceAnimTargetCharId = MutableStateFlow<String?>(null)
+    val voiceAnimTargetCharId: StateFlow<String?> = _voiceAnimTargetCharId.asStateFlow()
+
+    private var voiceAnimSeedCounter = 0
 
     private val _apiTestStatus = MutableStateFlow<String?>(null)
     val apiTestStatus: StateFlow<String?> = _apiTestStatus.asStateFlow()
@@ -729,17 +753,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 sp.startTimeSec, sp.endTimeSec, sp.startX, sp.startY, sp.endX, sp.endY,
                 sp.scale, sp.flippedHorizontal, sp.pose, sp.handPose, sp.isSpeaking, sp.smoothMotion,
-                sp.activityKeyframes, t
+                sp.activityKeyframes, t,
+                baseRotationDeg = sp.rotationDeg,
+                baseEmotion = sp.emotion,
+                baseEyeBlink = sp.eyeBlink,
+                baseEyeGazeX = sp.eyeGazeX,
+                baseEyeGazeY = sp.eyeGazeY,
+                baseEyebrowRaise = sp.eyebrowRaise,
+                baseEyebrowTiltDeg = sp.eyebrowTiltDeg,
+                baseHeadTiltDeg = sp.headTiltDeg
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
                 x = eval.x,
                 y = eval.y,
                 scale = eval.scale,
+                rotationDeg = eval.rotationDeg,
                 flippedHorizontal = eval.flipped,
                 pose = eval.pose,
+                emotion = sp.emotion,
                 handPose = eval.handPose,
-                isSpeaking = eval.isSpeaking
+                isSpeaking = eval.isSpeaking,
+                viseme = eval.viseme,
+                speakEnergy = eval.speakEnergy,
+                eyeBlink = sp.eyeBlink,
+                eyeGazeX = sp.eyeGazeX,
+                eyeGazeY = sp.eyeGazeY,
+                eyebrowRaise = sp.eyebrowRaise,
+                eyebrowTiltDeg = sp.eyebrowTiltDeg,
+                headTiltDeg = sp.headTiltDeg
             )
             upsertSpriteKeyframe(id, kf)
             if (!_isRecordingActivity.value) showToast("Keyframe added @ ${String.format("%.1fs", t)}")
@@ -750,17 +792,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val eval = ChromaToonsSpriteRig.evaluateActivity(
                 ch.startTimeSec, ch.endTimeSec, ch.startX, ch.startY, ch.endX, ch.endY,
                 ch.scale, ch.flippedHorizontal, ch.pose, ChromaHandPose.NEUTRAL, ch.isSpeaking, ch.smoothMotion,
-                ch.activityKeyframes, t
+                ch.activityKeyframes, t,
+                baseRotationDeg = ch.rotationDeg,
+                baseEmotion = ch.emotion,
+                baseEyeBlink = ch.eyeBlink,
+                baseEyeGazeX = ch.eyeGazeX,
+                baseEyeGazeY = ch.eyeGazeY,
+                baseEyebrowRaise = ch.eyebrowRaise,
+                baseEyebrowTiltDeg = ch.eyebrowTiltDeg,
+                baseHeadTiltDeg = ch.headTiltDeg
             )
             val kf = ActivityKeyframe(
                 timeSec = t,
                 x = eval.x,
                 y = eval.y,
                 scale = eval.scale,
+                rotationDeg = eval.rotationDeg,
                 flippedHorizontal = eval.flipped,
                 pose = eval.pose,
                 emotion = ch.emotion,
-                isSpeaking = eval.isSpeaking
+                isSpeaking = eval.isSpeaking,
+                viseme = eval.viseme,
+                speakEnergy = eval.speakEnergy,
+                eyeBlink = ch.eyeBlink,
+                eyeGazeX = ch.eyeGazeX,
+                eyeGazeY = ch.eyeGazeY,
+                eyebrowRaise = ch.eyebrowRaise,
+                eyebrowTiltDeg = ch.eyebrowTiltDeg,
+                headTiltDeg = ch.headTiltDeg
             )
             upsertCharacterKeyframe(id, kf)
             if (!_isRecordingActivity.value) showToast("Keyframe added @ ${String.format("%.1fs", t)}")
@@ -1496,8 +1555,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             mediaRepo.copyLocalUriToFiles(uri, "chroma_sheet", "png")
                 .onSuccess { localPath ->
-                    addSpriteCharacterInternal("Custom Character PNG", localPath)
-                    showToast("Chroma Toons PNG sheet rigged & added!")
+                    val (_, suggestedMode) = ChromaToonsSpriteRig.inspectPngRigSuggestion(getApplication(), localPath)
+                    val label = if (suggestedMode == PngRigMode.AUTO_CHROMA_SHEET) {
+                        "Custom Chroma Sheet"
+                    } else {
+                        "Custom PNG Character"
+                    }
+                    addSpriteCharacterInternal(label, localPath, suggestedMode)
+                    showToast(
+                        if (suggestedMode == PngRigMode.AUTO_CHROMA_SHEET) {
+                            "Chroma Toons PNG sheet rigged & added!"
+                        } else {
+                            "PNG Character added with Face/Mouth Rig! Adjust Mouth/Eyes boxes in Face & Eyes."
+                        }
+                    )
                 }
                 .onFailure {
                     showToast("Failed to import PNG sheet: ${it.message}")
@@ -1505,7 +1576,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun addSpriteCharacterInternal(name: String, sheetPath: String) {
+    fun importCustomVisemePng(spriteId: String, viseme: MouthViseme, uri: Uri) {
+        viewModelScope.launch {
+            mediaRepo.copyLocalUriToFiles(uri, "viseme_${viseme.name.lowercase()}", "png")
+                .onSuccess { localPath ->
+                    updateProject { proj ->
+                        proj.copy(spriteCharacters = proj.spriteCharacters.map { sp ->
+                            if (sp.id != spriteId) sp
+                            else sp.copy(
+                                customVisemePaths = sp.customVisemePaths + (viseme.name to localPath),
+                                useCustomFacialOverlay = true
+                            )
+                        })
+                    }
+                    showToast("Saved ${viseme.label} mouth PNG!")
+                }
+                .onFailure {
+                    showToast("Failed to import mouth PNG: ${it.message}")
+                }
+        }
+    }
+
+    fun clearCustomVisemePng(spriteId: String, viseme: MouthViseme) {
+        updateProject { proj ->
+            proj.copy(spriteCharacters = proj.spriteCharacters.map { sp ->
+                if (sp.id != spriteId) sp
+                else sp.copy(customVisemePaths = sp.customVisemePaths - viseme.name)
+            })
+        }
+        showToast("Reset ${viseme.label} mouth PNG")
+    }
+
+    private fun addSpriteCharacterInternal(
+        name: String,
+        sheetPath: String,
+        rigMode: PngRigMode = PngRigMode.AUTO_CHROMA_SHEET
+    ) {
         val proj = _project.value
         val maxZ = currentMaxZ(proj) + 1
         val newId = "sprite_${UUID.randomUUID().toString().take(8)}"
@@ -1514,6 +1620,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             id = newId,
             name = name,
             spriteSheetPath = sheetPath,
+            rigMode = rigMode,
+            useCustomFacialOverlay = rigMode == PngRigMode.SINGLE_PNG_FACE_RIG,
             startTimeSec = 0f,
             endTimeSec = proj.durationSec,
             startX = (0.5f + offset).coerceIn(0.2f, 0.8f),
@@ -1545,17 +1653,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             updated.startTimeSec, updated.endTimeSec, updated.startX, updated.startY,
                             updated.endX, updated.endY, updated.scale, updated.flippedHorizontal,
                             updated.pose, updated.handPose, updated.isSpeaking, updated.smoothMotion,
-                            updated.activityKeyframes, t
+                            updated.activityKeyframes, t,
+                            baseRotationDeg = updated.rotationDeg,
+                            baseEmotion = updated.emotion,
+                            baseEyeBlink = updated.eyeBlink,
+                            baseEyeGazeX = updated.eyeGazeX,
+                            baseEyeGazeY = updated.eyeGazeY,
+                            baseEyebrowRaise = updated.eyebrowRaise,
+                            baseEyebrowTiltDeg = updated.eyebrowTiltDeg,
+                            baseHeadTiltDeg = updated.headTiltDeg
                         )
                         val kf = ActivityKeyframe(
                             timeSec = t,
                             x = eval.x,
                             y = eval.y,
                             scale = if (updated.scale != sp.scale) updated.scale else eval.scale,
+                            rotationDeg = if (updated.rotationDeg != sp.rotationDeg) updated.rotationDeg else eval.rotationDeg,
                             flippedHorizontal = if (updated.flippedHorizontal != sp.flippedHorizontal) updated.flippedHorizontal else eval.flipped,
                             pose = if (updated.pose != sp.pose) updated.pose else eval.pose,
+                            emotion = if (updated.emotion != sp.emotion) updated.emotion else eval.emotion,
                             handPose = if (updated.handPose != sp.handPose) updated.handPose else eval.handPose,
-                            isSpeaking = if (updated.isSpeaking != sp.isSpeaking) updated.isSpeaking else eval.isSpeaking
+                            isSpeaking = if (updated.isSpeaking != sp.isSpeaking) updated.isSpeaking else eval.isSpeaking,
+                            viseme = eval.viseme,
+                            speakEnergy = eval.speakEnergy,
+                            eyeBlink = if (updated.eyeBlink != sp.eyeBlink) updated.eyeBlink else eval.eyeBlink,
+                            eyeGazeX = if (updated.eyeGazeX != sp.eyeGazeX) updated.eyeGazeX else eval.eyeGazeX,
+                            eyeGazeY = if (updated.eyeGazeY != sp.eyeGazeY) updated.eyeGazeY else eval.eyeGazeY,
+                            eyebrowRaise = if (updated.eyebrowRaise != sp.eyebrowRaise) updated.eyebrowRaise else eval.eyebrowRaise,
+                            eyebrowTiltDeg = if (updated.eyebrowTiltDeg != sp.eyebrowTiltDeg) updated.eyebrowTiltDeg else eval.eyebrowTiltDeg,
+                            headTiltDeg = if (updated.headTiltDeg != sp.headTiltDeg) updated.headTiltDeg else eval.headTiltDeg
                         )
                         val filtered = updated.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
                         updated.copy(activityKeyframes = (filtered + kf).sortedBy { it.timeSec })
@@ -1608,17 +1734,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             updated.startTimeSec, updated.endTimeSec, updated.startX, updated.startY,
                             updated.endX, updated.endY, updated.scale, updated.flippedHorizontal,
                             updated.pose, ChromaHandPose.NEUTRAL, updated.isSpeaking, updated.smoothMotion,
-                            updated.activityKeyframes, t
+                            updated.activityKeyframes, t,
+                            baseRotationDeg = updated.rotationDeg,
+                            baseEmotion = updated.emotion,
+                            baseEyeBlink = updated.eyeBlink,
+                            baseEyeGazeX = updated.eyeGazeX,
+                            baseEyeGazeY = updated.eyeGazeY,
+                            baseEyebrowRaise = updated.eyebrowRaise,
+                            baseEyebrowTiltDeg = updated.eyebrowTiltDeg,
+                            baseHeadTiltDeg = updated.headTiltDeg
                         )
                         val kf = ActivityKeyframe(
                             timeSec = t,
                             x = eval.x,
                             y = eval.y,
                             scale = if (updated.scale != ch.scale) updated.scale else eval.scale,
+                            rotationDeg = if (updated.rotationDeg != ch.rotationDeg) updated.rotationDeg else eval.rotationDeg,
                             flippedHorizontal = if (updated.flippedHorizontal != ch.flippedHorizontal) updated.flippedHorizontal else eval.flipped,
                             pose = if (updated.pose != ch.pose) updated.pose else eval.pose,
-                            emotion = updated.emotion,
-                            isSpeaking = if (updated.isSpeaking != ch.isSpeaking) updated.isSpeaking else eval.isSpeaking
+                            emotion = if (updated.emotion != ch.emotion) updated.emotion else eval.emotion,
+                            isSpeaking = if (updated.isSpeaking != ch.isSpeaking) updated.isSpeaking else eval.isSpeaking,
+                            viseme = eval.viseme,
+                            speakEnergy = eval.speakEnergy,
+                            eyeBlink = if (updated.eyeBlink != ch.eyeBlink) updated.eyeBlink else eval.eyeBlink,
+                            eyeGazeX = if (updated.eyeGazeX != ch.eyeGazeX) updated.eyeGazeX else eval.eyeGazeX,
+                            eyeGazeY = if (updated.eyeGazeY != ch.eyeGazeY) updated.eyeGazeY else eval.eyeGazeY,
+                            eyebrowRaise = if (updated.eyebrowRaise != ch.eyebrowRaise) updated.eyebrowRaise else eval.eyebrowRaise,
+                            eyebrowTiltDeg = if (updated.eyebrowTiltDeg != ch.eyebrowTiltDeg) updated.eyebrowTiltDeg else eval.eyebrowTiltDeg,
+                            headTiltDeg = if (updated.headTiltDeg != ch.headTiltDeg) updated.headTiltDeg else eval.headTiltDeg
                         )
                         val filtered = updated.activityKeyframes.filterNot { abs(it.timeSec - t) < 0.08f }
                         updated.copy(activityKeyframes = (filtered + kf).sortedBy { it.timeSec })
@@ -2918,12 +3061,237 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ==================== VOICE TO CHARACTER AI ANIMATION ====================
+
+    fun clearVoiceAnimStatus() {
+        _voiceAnimStatus.value = null
+    }
+
+    fun startVoiceToCharacterRecording(characterId: String, languageTag: String) {
+        if (isLayerLocked(characterId)) {
+            showToast("Character is locked — unlock first")
+            return
+        }
+        _voiceAnimTargetCharId.value = characterId
+        _voiceAnimStatus.value = if (languageTag.startsWith("hi", true)) {
+            "Recording Hindi voice... बोलिए!"
+        } else {
+            "Recording English voice... Speak clearly!"
+        }
+        pausePlayback()
+        audioEngine.startMicRecording { amp ->
+            _audioAmplitude.value = amp
+        }.onFailure { err ->
+            _voiceAnimTargetCharId.value = null
+            _voiceAnimStatus.value = "Mic error: ${err.message}"
+            showToast("Mic error: ${err.message}")
+        }
+    }
+
+    fun stopVoiceToCharacterRecordingAndAnimate(
+        characterId: String,
+        languageTag: String,
+        useAiEnhancement: Boolean
+    ) {
+        viewModelScope.launch {
+            val wavFile = audioEngine.stopMicRecording()
+            _audioAmplitude.value = 0f
+            _voiceAnimTargetCharId.value = null
+            if (wavFile == null) {
+                _voiceAnimStatus.value = "Recording too short — speak at least 1 second"
+                showToast("Recording too short — speak at least 1 second")
+                return@launch
+            }
+            val (dur, env) = audioEngine.analyzeAudioFile(wavFile.absolutePath)
+            trackEnvelopeCache[wavFile.absolutePath] = env
+            val peaks = AudioMixerAndTtsEngine.computeWaveformPeaks(env)
+            val startAt = _playheadSec.value.coerceAtLeast(0f)
+            val track = AudioTrackItem(
+                id = "mic_${UUID.randomUUID().toString().take(8)}",
+                title = "${if (languageTag.startsWith("hi", true)) "Hindi" else "English"} Voice (${String.format("%.1fs", dur)})",
+                sourceType = AudioSourceType.VOICE_RECORDING,
+                filePath = wavFile.absolutePath,
+                rawFilePath = wavFile.absolutePath,
+                voicePreset = VoiceChangerPreset.NORMAL,
+                startTimeSec = startAt,
+                durationSec = dur.coerceAtLeast(0.8f),
+                volume = 1.0f,
+                isBgm = false,
+                syncedCharacterId = characterId,
+                waveformPeaks = peaks
+            )
+            replaceAudioTrackByRole(track)
+            val attachedTrack = _project.value.audioTracks.firstOrNull { it.filePath == wavFile.absolutePath } ?: track
+            generateVoiceAnimationInternal(
+                characterId = characterId,
+                track = attachedTrack,
+                languageTag = languageTag,
+                useAiEnhancement = useAiEnhancement,
+                resetSeed = true
+            )
+        }
+    }
+
+    fun generateVoiceAnimationFromTrack(
+        characterId: String,
+        audioTrackId: String?,
+        languageTag: String,
+        useAiEnhancement: Boolean
+    ) {
+        if (isLayerLocked(characterId)) {
+            showToast("Character is locked — unlock first")
+            return
+        }
+        val proj = _project.value
+        val linkedId = proj.spriteCharacters.firstOrNull { it.id == characterId }?.linkedVoiceTrackId
+            ?: proj.characters.firstOrNull { it.id == characterId }?.linkedVoiceTrackId
+        val track = audioTrackId?.let { id -> proj.audioTracks.firstOrNull { it.id == id } }
+            ?: linkedId?.let { id -> proj.audioTracks.firstOrNull { it.id == id } }
+            ?: proj.audioTracks.firstOrNull { it.syncedCharacterId == characterId }
+            ?: proj.audioTracks.firstOrNull { !it.isBgm }
+        if (track == null) {
+            _voiceAnimStatus.value = "Record or add a voice track first"
+            showToast("Record or add a voice track first")
+            return
+        }
+        viewModelScope.launch {
+            generateVoiceAnimationInternal(
+                characterId = characterId,
+                track = track,
+                languageTag = languageTag,
+                useAiEnhancement = useAiEnhancement,
+                resetSeed = true
+            )
+        }
+    }
+
+    fun regenerateVoiceAnimation(
+        characterId: String,
+        languageTag: String,
+        useAiEnhancement: Boolean
+    ) {
+        if (isLayerLocked(characterId)) {
+            showToast("Character is locked — unlock first")
+            return
+        }
+        voiceAnimSeedCounter++
+        val proj = _project.value
+        val linkedId = proj.spriteCharacters.firstOrNull { it.id == characterId }?.linkedVoiceTrackId
+            ?: proj.characters.firstOrNull { it.id == characterId }?.linkedVoiceTrackId
+        val track = linkedId?.let { id -> proj.audioTracks.firstOrNull { it.id == id } }
+            ?: proj.audioTracks.firstOrNull { it.syncedCharacterId == characterId }
+            ?: proj.audioTracks.firstOrNull { !it.isBgm }
+        if (track == null) {
+            _voiceAnimStatus.value = "No linked voice track found to regenerate"
+            showToast("Record voice first to regenerate")
+            return
+        }
+        viewModelScope.launch {
+            generateVoiceAnimationInternal(
+                characterId = characterId,
+                track = track,
+                languageTag = languageTag,
+                useAiEnhancement = useAiEnhancement,
+                resetSeed = false
+            )
+        }
+    }
+
+    private suspend fun generateVoiceAnimationInternal(
+        characterId: String,
+        track: AudioTrackItem,
+        languageTag: String,
+        useAiEnhancement: Boolean,
+        resetSeed: Boolean
+    ) {
+        if (resetSeed) voiceAnimSeedCounter = 0
+        val proj = _project.value
+        val sp = proj.spriteCharacters.firstOrNull { it.id == characterId }
+        val ch = proj.characters.firstOrNull { it.id == characterId }
+        if (sp == null && ch == null) return
+
+        val baseX = sp?.startX ?: ch?.startX ?: 0.5f
+        val baseY = sp?.startY ?: ch?.startY ?: 0.62f
+        val baseScale = sp?.scale ?: ch?.scale ?: 1.0f
+        val baseRot = sp?.rotationDeg ?: ch?.rotationDeg ?: 0f
+        val baseFlipped = sp?.flippedHorizontal ?: ch?.flippedHorizontal ?: false
+
+        _isGeneratingVoiceAnim.value = true
+        _voiceAnimStatus.value = if (useAiEnhancement) {
+            "Analyzing voice & generating AI facial/body choreography..."
+        } else {
+            "Analyzing voice frequencies for lip-sync, blinks & gestures..."
+        }
+
+        val result = VoiceToAnimationEngine.generateAnimationForAudio(
+            audioFilePath = track.filePath,
+            trackStartTimeSec = track.startTimeSec,
+            baseX = baseX,
+            baseY = baseY,
+            baseScale = baseScale,
+            baseRotationDeg = baseRot,
+            baseFlipped = baseFlipped,
+            languageTag = languageTag,
+            useAiEnhancement = useAiEnhancement,
+            transcriptHint = proj.scriptText,
+            variationSeed = voiceAnimSeedCounter
+        )
+
+        val trackEndSec = track.startTimeSec + track.durationSec
+        updateProject(recordUndo = true) { p ->
+            p.copy(
+                spriteCharacters = p.spriteCharacters.map { item ->
+                    if (item.id != characterId) item
+                    else item.copy(
+                        startTimeSec = minOf(item.startTimeSec, track.startTimeSec),
+                        endTimeSec = maxOf(item.endTimeSec, trackEndSec),
+                        pose = CharacterPose.TALK,
+                        isSpeaking = true,
+                        emotion = result.detectedEmotion,
+                        autoBlinkEnabled = true,
+                        linkedVoiceTrackId = track.id,
+                        voiceLanguageTag = languageTag,
+                        activityKeyframes = result.keyframes
+                    )
+                },
+                characters = p.characters.map { item ->
+                    if (item.id != characterId) item
+                    else item.copy(
+                        startTimeSec = minOf(item.startTimeSec, track.startTimeSec),
+                        endTimeSec = maxOf(item.endTimeSec, trackEndSec),
+                        pose = CharacterPose.TALK,
+                        isSpeaking = true,
+                        emotion = result.detectedEmotion,
+                        autoBlinkEnabled = true,
+                        linkedVoiceTrackId = track.id,
+                        voiceLanguageTag = languageTag,
+                        activityKeyframes = result.keyframes
+                    )
+                },
+                audioTracks = p.audioTracks.map { aud ->
+                    if (aud.id == track.id) aud.copy(syncedCharacterId = characterId, isBgm = false) else aud
+                },
+                durationSec = maxOf(p.durationSec, trackEndSec)
+            )
+        }
+        _playheadSec.value = track.startTimeSec
+        _isGeneratingVoiceAnim.value = false
+        _voiceAnimStatus.value = result.aiStatusMessage
+        showToast(result.aiStatusMessage)
+    }
+
     // ==================== ONLINE COPYRIGHT-FREE SEARCH ====================
 
-    fun searchOnlineImages(query: String, illustrationsOnly: Boolean) {
+    fun searchOnlineImages(
+        query: String,
+        illustrationsOnly: Boolean,
+        category: OnlineAssetCategory = _onlineSearchCategory.value
+    ) {
+        _onlineSearchCategory.value = category
+        _onlineDownloadError.value = null
         viewModelScope.launch {
             _isSearchingOnline.value = true
-            mediaRepo.searchImages(query, illustrationsOnly)
+            mediaRepo.searchImages(query, illustrationsOnly, category)
                 .onSuccess { _onlineImages.value = it }
                 .onFailure { showToast(it.message ?: "Online image search failed") }
             _isSearchingOnline.value = false
@@ -2973,10 +3341,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _previewingAudioUrl.value = null
     }
 
-    fun downloadAndImportOnlineAsset(item: OnlineMediaResult, asBackground: Boolean = false) {
+    fun clearOnlineDownloadError() {
+        _onlineDownloadError.value = null
+    }
+
+    fun downloadAndImportOnlineAsset(
+        item: OnlineMediaResult,
+        asBackground: Boolean = false,
+        importAsCharacterPng: Boolean = false
+    ) {
         viewModelScope.launch {
             _downloadingAssetId.value = item.id
-            mediaRepo.downloadAndCache(item)
+            _onlineDownloadProgress.value = 0.05f
+            _onlineDownloadError.value = null
+            mediaRepo.downloadAndCache(item) { progress ->
+                _onlineDownloadProgress.value = progress
+            }
                 .onSuccess { path ->
                     if (item.isAudio) {
                         val (dur, env) = audioEngine.analyzeAudioFile(path)
@@ -2995,6 +3375,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                         replaceAudioTrackByRole(track)
                         showToast("BGM '${item.title}' cached & added to timeline!")
+                    } else if (importAsCharacterPng) {
+                        val (_, detectedMode) = ChromaToonsSpriteRig.inspectPngRigSuggestion(getApplication(), path)
+                        addSpriteCharacterInternal(item.title.take(24), path, detectedMode)
+                        showToast("'${item.title.take(20)}' imported as animated character!")
                     } else if (asBackground) {
                         val t = _playheadSec.value
                         updateProject { proj ->
@@ -3011,17 +3395,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             proj.copy(sceneKeyframes = updated, durationSec = maxOf(proj.durationSec, maxEnd))
                         }
                         closeSheet()
-                        showToast("Online scene cached & applied!")
+                        showToast("Full-quality online scene cached & applied!")
                     } else {
                         addImagePropFromFile(path, item.title, PropSourceType.ONLINE_CACHED_IMAGE)
                         closeSheet()
-                        showToast("Online vector/clipart added to stage!")
+                        showToast("Full-quality asset added to stage!")
                     }
                 }
                 .onFailure {
+                    _onlineDownloadError.value = it.message ?: "Download failed"
                     showToast("Download failed: ${it.message}")
                 }
             _downloadingAssetId.value = null
+            _onlineDownloadProgress.value = 0f
         }
     }
 
@@ -3516,6 +3902,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteProject(id: String) {
         viewModelScope.launch {
             projectRepo.deleteProject(id)
+            if (_project.value.id == id) {
+                val next = savedProjects.value.firstOrNull { it.id != id } ?: createStarterProject()
+                pausePlayback()
+                undoStack.clear()
+                redoStack.clear()
+                _canUndo.value = false
+                _canRedo.value = false
+                _project.value = next
+                _playheadSec.value = 0f
+                selectLayer(null)
+            }
             showToast("Deleted project")
         }
     }

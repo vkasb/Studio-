@@ -841,10 +841,8 @@ fun ProjectsManagerSheetContent(
                             color = TextSecondary
                         )
                     }
-                    if (!isCurrent) {
-                        IconButton(onClick = { onDeleteProject(proj.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Project", tint = CrimsonError)
-                        }
+                    IconButton(onClick = { onDeleteProject(proj.id) }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete Project", tint = CrimsonError)
                     }
                 }
             }

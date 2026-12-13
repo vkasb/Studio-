@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.FormatSize
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Opacity
@@ -169,6 +171,8 @@ enum class BottomEditorTool(
     // Contextual Edit Tools
     EDIT_PRIMARY("Edit", Icons.Default.Edit, CyanSecondary),
     POSE("Pose", Icons.Default.AccessibilityNew, EmeraldSuccess),
+    VOICE_ANIM("Voice Anim", Icons.Default.Mic, Color(0xFF00D67D)),
+    FACE_RIG("Face & Eyes", Icons.Default.Face, CyanSecondary),
     EXPRESSION_HAND("Hand & Lip", Icons.Default.RecordVoiceOver, CyanSecondary),
     RIG_JOINTS("Rig Joints", Icons.Default.Build, AmberTertiary),
     VOICE_SYNC("Voice Sync", Icons.Default.RecordVoiceOver, EmeraldSuccess),
@@ -260,6 +264,8 @@ fun BottomEditorToolbar(
     onToggleAudioMute: (String) -> Unit,
     onApplyVoicePreset: (String, VoiceChangerPreset) -> Unit,
     onSyncAudioWithCharacter: (String, String) -> Unit,
+    onOpenVoiceAnimDialog: () -> Unit,
+    onOpenFaceRigDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedSprite = remember(project.spriteCharacters, selectedLayerId) {
@@ -364,6 +370,8 @@ fun BottomEditorToolbar(
     ) {
         when {
             selectedSprite != null -> listOf(
+                BottomEditorTool.VOICE_ANIM,
+                BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.RIG_JOINTS,
@@ -385,6 +393,8 @@ fun BottomEditorToolbar(
                 BottomEditorTool.DELETE
             )
             selectedChar != null -> listOf(
+                BottomEditorTool.VOICE_ANIM,
+                BottomEditorTool.FACE_RIG,
                 BottomEditorTool.POSE,
                 BottomEditorTool.EXPRESSION_HAND,
                 BottomEditorTool.POSITION_MOVE,
@@ -653,6 +663,14 @@ fun BottomEditorToolbar(
                                         selectedAudio != null -> onToggleAudioMute(selectedAudio.id)
                                         selectedVideo != null -> onUpdateVideo { it.copy(isMuted = !it.isMuted) }
                                     }
+                                }
+                                BottomEditorTool.VOICE_ANIM -> {
+                                    activeTool = null
+                                    onOpenVoiceAnimDialog()
+                                }
+                                BottomEditorTool.FACE_RIG -> {
+                                    activeTool = null
+                                    onOpenFaceRigDialog()
                                 }
                                 BottomEditorTool.SPLIT -> onSplitAtPlayhead()
                                 BottomEditorTool.LOCK -> selectedLayerId?.let(onToggleLock)

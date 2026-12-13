@@ -89,11 +89,18 @@ object StudioStageRenderer {
             )
             val anim = VideoFrameExtractor.evaluateAnimation(sp.animation, animTimeSec - sp.startTimeSec)
             val sc = eval.scale * anim.scaleMul * sp.rigProportionScale
+            val halfWUnits = if (sp.rigMode == com.example.model.PngRigMode.SINGLE_PNG_FACE_RIG) {
+                val cachedBmp = ChromaToonsSpriteRig.loadFullPngPreserveQuality(null, sp.spriteSheetPath)
+                val aspect = cachedBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 0.75f
+                (133f * aspect).coerceIn(48f, 165f)
+            } else {
+                76f
+            }
             return StageObjectBounds(
                 id = sp.id,
                 centerXNorm = eval.x + anim.offsetXNorm,
                 centerYNorm = eval.y + anim.offsetYNorm - (21.5f / 460f) * sc * unitY,
-                halfWNorm = (76f / 460f) * sc * unitX,
+                halfWNorm = (halfWUnits / 460f) * sc * unitX,
                 halfHNorm = (133.5f / 460f) * sc * unitY,
                 rotationDeg = eval.rotationDeg,
                 currentScale = eval.scale,

@@ -234,6 +234,37 @@ enum class TextFontFamily(val label: String) {
     CURSIVE_BOLD("Classic")
 }
 
+enum class MouthViseme(val label: String) {
+    CLOSED("Closed"),
+    NEUTRAL("Neutral"),
+    SMALL_OPEN("Small"),
+    WIDE_OPEN("Open Ah"),
+    O_ROUND("Round O"),
+    E_SMILE("Smile Ee"),
+    FV_TEETH("Teeth F/V")
+}
+
+enum class PngRigMode(val label: String) {
+    AUTO_CHROMA_SHEET("Chroma Sheet"),
+    SINGLE_PNG_FACE_RIG("Single / Cutout PNG")
+}
+
+enum class OnlineAssetCategory(val label: String, val defaultQuery: String) {
+    ALL("All", "cartoon vector"),
+    CHARACTERS("Characters", "cartoon character png"),
+    VEHICLES("Vehicles", "cartoon car vector"),
+    OBJECTS("Objects", "cartoon prop object"),
+    BACKGROUNDS("BG Photos", "landscape background scene")
+}
+
+@JsonClass(generateAdapter = true)
+data class NormalizedFaceRect(
+    val x: Float = 0.50f,
+    val y: Float = 0.34f,
+    val w: Float = 0.22f,
+    val h: Float = 0.12f
+)
+
 @JsonClass(generateAdapter = true)
 data class ActivityKeyframe(
     val timeSec: Float,
@@ -245,7 +276,15 @@ data class ActivityKeyframe(
     val pose: CharacterPose = CharacterPose.STANDING,
     val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
     val handPose: ChromaHandPose = ChromaHandPose.NEUTRAL,
-    val isSpeaking: Boolean = false
+    val isSpeaking: Boolean = false,
+    val viseme: MouthViseme = MouthViseme.NEUTRAL,
+    val speakEnergy: Float = 0f,
+    val eyeBlink: Float = 0f,
+    val eyeGazeX: Float = 0f,
+    val eyeGazeY: Float = 0f,
+    val eyebrowRaise: Float = 0f,
+    val eyebrowTiltDeg: Float = 0f,
+    val headTiltDeg: Float = 0f
 )
 
 @JsonClass(generateAdapter = true)
@@ -272,6 +311,15 @@ data class CharacterLayer(
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
     val opacity: Float = 1.0f,
+    val eyeBlink: Float = 0f,
+    val eyeGazeX: Float = 0f,
+    val eyeGazeY: Float = 0f,
+    val eyebrowRaise: Float = 0f,
+    val eyebrowTiltDeg: Float = 0f,
+    val headTiltDeg: Float = 0f,
+    val autoBlinkEnabled: Boolean = true,
+    val linkedVoiceTrackId: String? = null,
+    val voiceLanguageTag: String = "hi-IN",
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -305,6 +353,23 @@ data class SpriteCharacterLayer(
     val armOffsetY: Float = 0f,
     val legOffsetY: Float = 0f,
     val rigProportionScale: Float = 1.0f,
+    val rigMode: PngRigMode = PngRigMode.AUTO_CHROMA_SHEET,
+    val mouthBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.34f, 0.22f, 0.12f),
+    val eyesBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.23f, 0.30f, 0.10f),
+    val eyebrowsBox: NormalizedFaceRect = NormalizedFaceRect(0.50f, 0.17f, 0.32f, 0.08f),
+    val customVisemePaths: Map<String, String> = emptyMap(),
+    val mouthColorHex: Long = 0xFFB83B4A,
+    val useCustomFacialOverlay: Boolean = false,
+    val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
+    val eyeBlink: Float = 0f,
+    val eyeGazeX: Float = 0f,
+    val eyeGazeY: Float = 0f,
+    val eyebrowRaise: Float = 0f,
+    val eyebrowTiltDeg: Float = 0f,
+    val headTiltDeg: Float = 0f,
+    val autoBlinkEnabled: Boolean = true,
+    val linkedVoiceTrackId: String? = null,
+    val voiceLanguageTag: String = "hi-IN",
     val activityKeyframes: List<ActivityKeyframe> = emptyList()
 )
 
@@ -623,5 +688,9 @@ data class OnlineMediaResult(
     val downloadUrl: String,
     val isAudio: Boolean,
     val durationSec: Float = 0f,
-    val localCachedPath: String? = null
+    val localCachedPath: String? = null,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val assetCategory: OnlineAssetCategory = OnlineAssetCategory.ALL,
+    val mimeType: String = "image/png"
 )

@@ -57,7 +57,14 @@ object VectorCharacterRenderer {
             smoothMotion = layer.smoothMotion,
             keyframes = layer.activityKeyframes,
             timeSec = timeSec,
-            baseRotationDeg = layer.rotationDeg
+            baseRotationDeg = layer.rotationDeg,
+            baseEmotion = layer.emotion,
+            baseEyeBlink = layer.eyeBlink,
+            baseEyeGazeX = layer.eyeGazeX,
+            baseEyeGazeY = layer.eyeGazeY,
+            baseEyebrowRaise = layer.eyebrowRaise,
+            baseEyebrowTiltDeg = layer.eyebrowTiltDeg,
+            baseHeadTiltDeg = layer.headTiltDeg
         )
 
         val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
@@ -70,11 +77,13 @@ object VectorCharacterRenderer {
             template.silhouette != GenderSilhouette.SPECTRAL
 
         val baseScale = (minOf(stageWidth, stageHeight) / 480f) * eval.scale * animState.scaleMul
-        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK
-        val speakEnergy = if (talkActive) {
-            if (audioAmplitude > 0.02f) audioAmplitude.coerceIn(0f, 1f)
-            else (0.28f + 0.62f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
-        } else 0f
+        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.speakEnergy > 0.02f
+        val speakEnergy = when {
+            eval.speakEnergy > 0.02f -> eval.speakEnergy.coerceIn(0f, 1f)
+            talkActive && audioAmplitude > 0.02f -> audioAmplitude.coerceIn(0f, 1f)
+            talkActive -> (0.28f + 0.62f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
+            else -> 0f
+        }
 
         val walkSpeed = when (eval.pose) {
             CharacterPose.RUN -> 13.0f
@@ -107,7 +116,7 @@ object VectorCharacterRenderer {
             else -> 0f
         }
 
-        val activeEmotion = if (eval.pose == CharacterPose.ANGRY_POSE) CharacterEmotion.ANGRY else layer.emotion
+        val activeEmotion = if (eval.pose == CharacterPose.ANGRY_POSE) CharacterEmotion.ANGRY else eval.emotion
         val alphaInt = (layer.opacity * animState.alphaMul * 255f).toInt().coerceIn(0, 255)
 
         val savedLayer = if (alphaInt < 252) {
@@ -139,7 +148,9 @@ object VectorCharacterRenderer {
             walkPhase = walkPhase,
             isMoving = isMoving,
             speakEnergy = speakEnergy,
-            isTalking = talkActive
+            isTalking = talkActive,
+            eval = eval,
+            autoBlinkEnabled = layer.autoBlinkEnabled
         )
 
         canvas.restoreToCount(savedLayer)
@@ -159,7 +170,9 @@ object VectorCharacterRenderer {
         walkPhase: Float,
         isMoving: Boolean,
         speakEnergy: Float,
-        isTalking: Boolean
+        isTalking: Boolean,
+        eval: EvaluatedTransform,
+        autoBlinkEnabled: Boolean
     ) {
         val skin = template.skinColorHex.toInt()
         val outfit1 = template.outfitPrimaryHex.toInt()
@@ -249,7 +262,7 @@ object VectorCharacterRenderer {
             canvas.drawRoundRect(RectF(-9f, -112f, 9f, -86f), 5f, 5f, fillPaint)
         }
 
-        val headTilt = if (speakEnergy > 0.04f || isTalking) sin(timeSec * 7f) * (2.5f + speakEnergy * 4.5f) else sin(timeSec * 1.8f) * 1.5f
+        val headTilt = eval.headTiltDeg + if (speakEnergy > 0.04f || isTalking) sin(timeSec * 7f) * (2.5f + speakEnergy * 4.5f) else sin(timeSec * 1.8f) * 1.5f
         canvas.save()
         // Locked Head-to-Neck Pivot at (0, -104)
         canvas.translate(0f, -104f)
@@ -265,7 +278,9 @@ object VectorCharacterRenderer {
             hair = hair,
             outfit1 = outfit1,
             outfit2 = outfit2,
-            accent = accent
+            accent = accent,
+            eval = eval,
+            autoBlinkEnabled = autoBlinkEnabled
         )
         canvas.restore()
 
@@ -571,7 +586,9 @@ object VectorCharacterRenderer {
         hair: Int,
         outfit1: Int,
         outfit2: Int,
-        accent: Int
+        accent: Int,
+        eval: EvaluatedTransform,
+        autoBlinkEnabled: Boolean
     ) {
         // Head center relative to neck pivot (0, -104) is at (0, -32) with radius ~28f
         val headCy = -32f
@@ -630,20 +647,23 @@ object VectorCharacterRenderer {
             canvas.drawCircle(0f, headCy - 12f, 3.2f, fillPaint)
         }
 
-        // Eyes & Blinking (periodic natural blink + expressive voice cadence blink)
+        // Eyes & Blinking (manual eyeBlink override + natural periodic & voice cadence blink + directional gaze)
         val blinkPhase = timeSec % 3.4f
         val voiceMicroBlink = speakEnergy > 0.42f && ((timeSec * 3.1f) % 4.0f) > 3.84f
-        val isBlinking = pose == CharacterPose.SLEEP || blinkPhase > 3.26f || voiceMicroBlink
+        val autoBlink = autoBlinkEnabled && (blinkPhase > 3.26f || voiceMicroBlink)
+        val isBlinking = pose == CharacterPose.SLEEP || eval.eyeBlink > 0.55f || autoBlink
         val eyeY = headCy - 4f
         val eyeOffsetX = 10.5f
+        val gazeX = eval.eyeGazeX.coerceIn(-1f, 1f) * 2.2f
+        val gazeY = eval.eyeGazeY.coerceIn(-1f, 1f) * 2.0f
 
         if (template.silhouette == GenderSilhouette.ROBOTIC) {
             fillPaint.color = Color.parseColor("#11131A")
             canvas.drawRoundRect(RectF(-20f, eyeY - 7f, 20f, eyeY + 7f), 6f, 6f, fillPaint)
             fillPaint.color = accent
             if (!isBlinking) {
-                canvas.drawCircle(-eyeOffsetX, eyeY, 4f, fillPaint)
-                canvas.drawCircle(eyeOffsetX, eyeY, 4f, fillPaint)
+                canvas.drawCircle(-eyeOffsetX + gazeX, eyeY + gazeY, 4f, fillPaint)
+                canvas.drawCircle(eyeOffsetX + gazeX, eyeY + gazeY, 4f, fillPaint)
             } else {
                 canvas.drawRect(-14f, eyeY - 1f, -6f, eyeY + 1f, fillPaint)
                 canvas.drawRect(6f, eyeY - 1f, 14f, eyeY + 1f, fillPaint)
@@ -653,8 +673,8 @@ object VectorCharacterRenderer {
             canvas.drawCircle(-eyeOffsetX, eyeY, 6.5f, fillPaint)
             canvas.drawCircle(eyeOffsetX, eyeY, 6.5f, fillPaint)
             fillPaint.color = accent
-            canvas.drawCircle(-eyeOffsetX, eyeY, 2f, fillPaint)
-            canvas.drawCircle(eyeOffsetX, eyeY, 2f, fillPaint)
+            canvas.drawCircle(-eyeOffsetX + gazeX * 0.6f, eyeY + gazeY * 0.6f, 2f, fillPaint)
+            canvas.drawCircle(eyeOffsetX + gazeX * 0.6f, eyeY + gazeY * 0.6f, 2f, fillPaint)
         } else {
             // Normal expressive eyes
             if (isBlinking) {
@@ -669,31 +689,32 @@ object VectorCharacterRenderer {
                 canvas.drawCircle(eyeOffsetX, eyeY, eyeRadius, fillPaint)
                 fillPaint.color = if (template.silhouette == GenderSilhouette.SPECTRAL) accent else Color.parseColor("#1D1714")
                 val pupilRadius = if (emotion == CharacterEmotion.SURPRISED) 2.2f else 2.8f
-                canvas.drawCircle(-eyeOffsetX, eyeY, pupilRadius, fillPaint)
-                canvas.drawCircle(eyeOffsetX, eyeY, pupilRadius, fillPaint)
+                canvas.drawCircle(-eyeOffsetX + gazeX, eyeY + gazeY, pupilRadius, fillPaint)
+                canvas.drawCircle(eyeOffsetX + gazeX, eyeY + gazeY, pupilRadius, fillPaint)
             }
         }
 
-        // Eyebrows driven by Emotion
+        // Eyebrows driven by Emotion + Voice Eyebrow Raise & Tilt
         strokePaint.color = hair
         strokePaint.strokeWidth = 2.6f
-        val browY = eyeY - 8f
+        val browY = eyeY - 8f - eval.eyebrowRaise.coerceIn(-0.6f, 1.2f) * 5.5f
+        val browTiltDy = sin(eval.eyebrowTiltDeg.coerceIn(-35f, 35f) * PI / 180.0).toFloat() * 4.5f
         when (emotion) {
             CharacterEmotion.ANGRY -> {
-                canvas.drawLine(-16f, browY - 3f, -5f, browY + 2f, strokePaint)
-                canvas.drawLine(5f, browY + 2f, 16f, browY - 3f, strokePaint)
+                canvas.drawLine(-16f, browY - 3f - browTiltDy, -5f, browY + 2f + browTiltDy, strokePaint)
+                canvas.drawLine(5f, browY + 2f + browTiltDy, 16f, browY - 3f - browTiltDy, strokePaint)
             }
             CharacterEmotion.SAD -> {
-                canvas.drawLine(-16f, browY + 2f, -5f, browY - 3f, strokePaint)
-                canvas.drawLine(5f, browY - 3f, 16f, browY + 2f, strokePaint)
+                canvas.drawLine(-16f, browY + 2f - browTiltDy, -5f, browY - 3f + browTiltDy, strokePaint)
+                canvas.drawLine(5f, browY - 3f + browTiltDy, 16f, browY + 2f - browTiltDy, strokePaint)
             }
             CharacterEmotion.SURPRISED -> {
                 canvas.drawArc(RectF(-16f, browY - 8f, -5f, browY), 190f, 160f, false, strokePaint)
                 canvas.drawArc(RectF(5f, browY - 8f, 16f, browY), 190f, 160f, false, strokePaint)
             }
             else -> {
-                canvas.drawLine(-16f, browY, -5f, browY - 1f, strokePaint)
-                canvas.drawLine(5f, browY - 1f, 16f, browY, strokePaint)
+                canvas.drawLine(-16f, browY - browTiltDy, -5f, browY - 1f + browTiltDy, strokePaint)
+                canvas.drawLine(5f, browY - 1f + browTiltDy, 16f, browY - browTiltDy, strokePaint)
             }
         }
 
@@ -716,17 +737,28 @@ object VectorCharacterRenderer {
         // Facial Hair (under nose / around jaw)
         drawFacialHair(canvas, template.facialHair, hair, headCy)
 
-        // Lip-sync animated Mouth
+        // Lip-sync Multi-Viseme animated Mouth
         val mouthY = headCy + 15f
-        val openAmount = if (speakEnergy > 0.04f) {
-            (2.5f + speakEnergy * 9.5f * (0.6f + 0.4f * abs(sin(timeSec * 18f))))
-        } else 0f
-
-        if (openAmount > 1.5f) {
-            fillPaint.color = Color.parseColor("#6B1422")
-            canvas.drawOval(RectF(-9f, mouthY - openAmount * 0.4f, 9f, mouthY + openAmount * 0.8f), fillPaint)
-            fillPaint.color = Color.WHITE
-            canvas.drawRect(-5f, mouthY - openAmount * 0.35f, 5f, mouthY - openAmount * 0.1f, fillPaint)
+        val mouthRect = RectF(-10f, mouthY - 6f, 10f, mouthY + 8f)
+        if (eval.viseme != com.example.model.MouthViseme.NEUTRAL || speakEnergy > 0.04f) {
+            val activeViseme = if (eval.viseme != com.example.model.MouthViseme.NEUTRAL) {
+                eval.viseme
+            } else {
+                when {
+                    speakEnergy > 0.62f -> com.example.model.MouthViseme.WIDE_OPEN
+                    speakEnergy > 0.34f -> com.example.model.MouthViseme.O_ROUND
+                    speakEnergy > 0.12f -> com.example.model.MouthViseme.SMALL_OPEN
+                    else -> com.example.model.MouthViseme.CLOSED
+                }
+            }
+            ChromaToonsSpriteRig.drawProceduralMouthViseme(
+                canvas = canvas,
+                rect = mouthRect,
+                viseme = activeViseme,
+                speakEnergy = speakEnergy,
+                emotion = emotion,
+                mouthColor = Color.parseColor("#6B1422")
+            )
         } else {
             strokePaint.color = Color.parseColor("#5C1E26")
             strokePaint.strokeWidth = 2.5f

@@ -6,11 +6,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import com.example.R
 import com.example.model.ActivityKeyframe
+import com.example.model.CharacterEmotion
 import com.example.model.CharacterPose
 import com.example.model.ChromaHandPose
+import com.example.model.MouthViseme
+import com.example.model.NormalizedFaceRect
+import com.example.model.PngRigMode
 import com.example.model.SpriteCharacterLayer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -55,7 +60,16 @@ data class EvaluatedTransform(
     val pose: CharacterPose,
     val handPose: ChromaHandPose,
     val isSpeaking: Boolean,
-    val isMoving: Boolean
+    val isMoving: Boolean,
+    val emotion: CharacterEmotion = CharacterEmotion.NORMAL,
+    val viseme: MouthViseme = MouthViseme.NEUTRAL,
+    val speakEnergy: Float = 0f,
+    val eyeBlink: Float = 0f,
+    val eyeGazeX: Float = 0f,
+    val eyeGazeY: Float = 0f,
+    val eyebrowRaise: Float = 0f,
+    val eyebrowTiltDeg: Float = 0f,
+    val headTiltDeg: Float = 0f
 )
 
 object ChromaToonsSpriteRig {
@@ -68,7 +82,21 @@ object ChromaToonsSpriteRig {
         }
     }
 
+    private val fullBitmapCache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            return size > 16
+        }
+    }
+
     private val bitmapPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    private val faceFillPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL } }
+    private val faceStrokePaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
     private val selectionStroke by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -80,6 +108,34 @@ object ChromaToonsSpriteRig {
             style = Paint.Style.FILL
             color = Color.WHITE
         }
+    }
+
+    fun clampFaceRect(rect: NormalizedFaceRect): NormalizedFaceRect = NormalizedFaceRect(
+        x = rect.x.coerceIn(0.08f, 0.92f),
+        y = rect.y.coerceIn(0.05f, 0.95f),
+        w = rect.w.coerceIn(0.06f, 0.70f),
+        h = rect.h.coerceIn(0.04f, 0.45f)
+    )
+
+    fun loadFullPngPreserveQuality(context: Context?, path: String): Bitmap? {
+        if (path.isBlank()) return null
+        fullBitmapCache[path]?.let { if (!it.isRecycled) return it }
+        val bmp = loadSourceBitmap(context, path) ?: return null
+        fullBitmapCache[path] = bmp
+        return bmp
+    }
+
+    fun inspectPngRigSuggestion(context: Context?, path: String): Pair<Float, PngRigMode> {
+        if (path == BUNDLED_SAMPLE_QUEEN) return 1.0f to PngRigMode.AUTO_CHROMA_SHEET
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        val w = opts.outWidth.coerceAtLeast(1)
+        val h = opts.outHeight.coerceAtLeast(1)
+        val aspect = w.toFloat() / h.toFloat()
+        // Chroma Toons multi-part sheets are square 1:1 (2048x2048); single cutout PNGs are usually portrait or varied aspect
+        val isSquareSheet = abs(aspect - 1.0f) <= 0.14f && w >= 512 && h >= 512
+        val mode = if (isSquareSheet) PngRigMode.AUTO_CHROMA_SHEET else PngRigMode.SINGLE_PNG_FACE_RIG
+        return aspect to mode
     }
 
     fun getOrSliceSheet(context: Context?, path: String): SlicedChromaSheet? {
@@ -279,7 +335,14 @@ object ChromaToonsSpriteRig {
         smoothMotion: Boolean,
         keyframes: List<ActivityKeyframe>,
         timeSec: Float,
-        baseRotationDeg: Float = 0f
+        baseRotationDeg: Float = 0f,
+        baseEmotion: CharacterEmotion = CharacterEmotion.NORMAL,
+        baseEyeBlink: Float = 0f,
+        baseEyeGazeX: Float = 0f,
+        baseEyeGazeY: Float = 0f,
+        baseEyebrowRaise: Float = 0f,
+        baseEyebrowTiltDeg: Float = 0f,
+        baseHeadTiltDeg: Float = 0f
     ): EvaluatedTransform {
         if (keyframes.isEmpty()) {
             val dur = (endTimeSec - startTimeSec).coerceAtLeast(0.01f)
@@ -297,7 +360,16 @@ object ChromaToonsSpriteRig {
                 pose = basePose,
                 handPose = baseHandPose,
                 isSpeaking = baseSpeaking,
-                isMoving = moving
+                isMoving = moving,
+                emotion = baseEmotion,
+                viseme = MouthViseme.NEUTRAL,
+                speakEnergy = 0f,
+                eyeBlink = baseEyeBlink,
+                eyeGazeX = baseEyeGazeX,
+                eyeGazeY = baseEyeGazeY,
+                eyebrowRaise = baseEyebrowRaise,
+                eyebrowTiltDeg = baseEyebrowTiltDeg,
+                headTiltDeg = baseHeadTiltDeg
             )
         }
 
@@ -315,7 +387,16 @@ object ChromaToonsSpriteRig {
                 pose = prev.pose,
                 handPose = prev.handPose,
                 isSpeaking = prev.isSpeaking,
-                isMoving = prev.pose == CharacterPose.WALK || prev.pose == CharacterPose.RUN
+                isMoving = prev.pose == CharacterPose.WALK || prev.pose == CharacterPose.RUN,
+                emotion = prev.emotion,
+                viseme = prev.viseme,
+                speakEnergy = prev.speakEnergy,
+                eyeBlink = prev.eyeBlink,
+                eyeGazeX = prev.eyeGazeX,
+                eyeGazeY = prev.eyeGazeY,
+                eyebrowRaise = prev.eyebrowRaise,
+                eyebrowTiltDeg = prev.eyebrowTiltDeg,
+                headTiltDeg = prev.headTiltDeg
             )
         }
 
@@ -329,6 +410,8 @@ object ChromaToonsSpriteRig {
         val moving = abs(next.x - prev.x) > 0.004f || abs(next.y - prev.y) > 0.004f ||
             prev.pose == CharacterPose.WALK || prev.pose == CharacterPose.RUN
 
+        val midKf = if (rawT >= 0.5f) next else prev
+
         return EvaluatedTransform(
             x = cx,
             y = cy,
@@ -337,8 +420,17 @@ object ChromaToonsSpriteRig {
             flipped = prev.flippedHorizontal,
             pose = prev.pose,
             handPose = prev.handPose,
-            isSpeaking = prev.isSpeaking,
-            isMoving = moving
+            isSpeaking = prev.isSpeaking || (prev.speakEnergy > 0.03f || next.speakEnergy > 0.03f && rawT > 0.35f),
+            isMoving = moving,
+            emotion = midKf.emotion,
+            viseme = midKf.viseme,
+            speakEnergy = prev.speakEnergy + (next.speakEnergy - prev.speakEnergy) * rawT,
+            eyeBlink = prev.eyeBlink + (next.eyeBlink - prev.eyeBlink) * rawT,
+            eyeGazeX = prev.eyeGazeX + (next.eyeGazeX - prev.eyeGazeX) * t,
+            eyeGazeY = prev.eyeGazeY + (next.eyeGazeY - prev.eyeGazeY) * t,
+            eyebrowRaise = prev.eyebrowRaise + (next.eyebrowRaise - prev.eyebrowRaise) * t,
+            eyebrowTiltDeg = prev.eyebrowTiltDeg + (next.eyebrowTiltDeg - prev.eyebrowTiltDeg) * t,
+            headTiltDeg = prev.headTiltDeg + (next.headTiltDeg - prev.headTiltDeg) * t
         )
     }
 
@@ -354,7 +446,6 @@ object ChromaToonsSpriteRig {
         isSelected: Boolean
     ) {
         if (!layer.isVisible || timeSec < layer.startTimeSec || timeSec > layer.endTimeSec) return
-        val sheet = getOrSliceSheet(context, layer.spriteSheetPath) ?: return
 
         val eval = evaluateActivity(
             startTimeSec = layer.startTimeSec,
@@ -371,7 +462,14 @@ object ChromaToonsSpriteRig {
             smoothMotion = layer.smoothMotion,
             keyframes = layer.activityKeyframes,
             timeSec = timeSec,
-            baseRotationDeg = layer.rotationDeg
+            baseRotationDeg = layer.rotationDeg,
+            baseEmotion = layer.emotion,
+            baseEyeBlink = layer.eyeBlink,
+            baseEyeGazeX = layer.eyeGazeX,
+            baseEyeGazeY = layer.eyeGazeY,
+            baseEyebrowRaise = layer.eyebrowRaise,
+            baseEyebrowTiltDeg = layer.eyebrowTiltDeg,
+            baseHeadTiltDeg = layer.headTiltDeg
         )
 
         val animState = VideoFrameExtractor.evaluateAnimation(layer.animation, animTimeSec - layer.startTimeSec)
@@ -384,15 +482,22 @@ object ChromaToonsSpriteRig {
         val combinedAlpha = (layer.opacity * animState.alphaMul * 255).toInt().coerceIn(0, 255)
         bitmapPaint.alpha = combinedAlpha
 
-        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK
-        val speakEnergy = if (talkActive) {
-            if (audioAmplitude > 0.02f) audioAmplitude.coerceIn(0f, 1f)
-            else if (eval.pose == CharacterPose.TALK) {
-                (0.28f + 0.65f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
-            } else if (eval.isSpeaking) {
-                (0.18f + 0.45f * abs(sin(effTime * 10f))).coerceIn(0f, 1f)
-            } else 0f
-        } else 0f
+        val talkActive = eval.isSpeaking || eval.pose == CharacterPose.TALK || eval.speakEnergy > 0.02f
+        val speakEnergy = when {
+            eval.speakEnergy > 0.02f -> eval.speakEnergy.coerceIn(0f, 1f)
+            talkActive && audioAmplitude > 0.02f -> audioAmplitude.coerceIn(0f, 1f)
+            eval.pose == CharacterPose.TALK -> (0.28f + 0.65f * abs(sin(effTime * 12f))).coerceIn(0f, 1f)
+            eval.isSpeaking -> (0.18f + 0.45f * abs(sin(effTime * 10f))).coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+        val activeViseme = resolveViseme(eval.viseme, speakEnergy, effTime)
+        val isBlinking = eval.pose == CharacterPose.SLEEP ||
+            eval.eyeBlink > 0.55f ||
+            (layer.autoBlinkEnabled && (
+                (effTime % 3.2f) > 3.06f ||
+                    (speakEnergy > 0.42f && ((effTime * 2.9f) % 4.2f) > 4.04f)
+                ))
 
         val strideSpeed = when (eval.pose) {
             CharacterPose.RUN -> 13.0f
@@ -431,17 +536,41 @@ object ChromaToonsSpriteRig {
         if (eval.flipped) canvas.scale(-baseScale, baseScale) else canvas.scale(baseScale, baseScale)
         canvas.rotate(torsoTilt)
 
-        drawSlicedRig(
-            canvas = canvas,
-            sheet = sheet,
-            layer = layer,
-            pose = eval.pose,
-            handPose = eval.handPose,
-            animTimeSec = effTime,
-            legPhase = legPhase,
-            speakEnergy = speakEnergy,
-            isMoving = eval.isMoving
-        )
+        if (layer.rigMode == PngRigMode.SINGLE_PNG_FACE_RIG) {
+            val fullBmp = loadFullPngPreserveQuality(context, layer.spriteSheetPath)
+            if (fullBmp != null) {
+                drawSinglePngCharacter(
+                    context = context,
+                    canvas = canvas,
+                    fullBmp = fullBmp,
+                    layer = layer,
+                    eval = eval,
+                    animTimeSec = effTime,
+                    speakEnergy = speakEnergy,
+                    viseme = activeViseme,
+                    isBlinking = isBlinking
+                )
+            }
+        } else {
+            val sheet = getOrSliceSheet(context, layer.spriteSheetPath)
+            if (sheet != null) {
+                drawSlicedRig(
+                    context = context,
+                    canvas = canvas,
+                    sheet = sheet,
+                    layer = layer,
+                    eval = eval,
+                    pose = eval.pose,
+                    handPose = eval.handPose,
+                    animTimeSec = effTime,
+                    legPhase = legPhase,
+                    speakEnergy = speakEnergy,
+                    viseme = activeViseme,
+                    isBlinking = isBlinking,
+                    isMoving = eval.isMoving
+                )
+            }
+        }
 
         canvas.restore()
         bitmapPaint.alpha = 255
@@ -451,15 +580,121 @@ object ChromaToonsSpriteRig {
         }
     }
 
+    private fun resolveViseme(keyframed: MouthViseme, speakEnergy: Float, timeSec: Float): MouthViseme {
+        if (keyframed != MouthViseme.NEUTRAL) return keyframed
+        if (speakEnergy <= 0.04f) return MouthViseme.CLOSED
+        val cycle = abs(sin(timeSec * 14f))
+        return when {
+            speakEnergy > 0.65f -> if (cycle > 0.45f) MouthViseme.WIDE_OPEN else MouthViseme.O_ROUND
+            speakEnergy > 0.38f -> if (cycle > 0.5f) MouthViseme.O_ROUND else MouthViseme.E_SMILE
+            speakEnergy > 0.14f -> MouthViseme.SMALL_OPEN
+            else -> MouthViseme.CLOSED
+        }
+    }
+
+    private fun drawSinglePngCharacter(
+        context: Context?,
+        canvas: Canvas,
+        fullBmp: Bitmap,
+        layer: SpriteCharacterLayer,
+        eval: EvaluatedTransform,
+        animTimeSec: Float,
+        speakEnergy: Float,
+        viseme: MouthViseme,
+        isBlinking: Boolean
+    ) {
+        val aspect = fullBmp.width.toFloat() / fullBmp.height.coerceAtLeast(1).toFloat()
+        val drawH = 266f
+        val drawW = (drawH * aspect).coerceIn(90f, 340f)
+        val dst = RectF(-drawW / 2f, -155f, drawW / 2f, -155f + drawH)
+
+        val headTilt = eval.headTiltDeg + when {
+            eval.pose == CharacterPose.TALK || speakEnergy > 0.05f -> sin(animTimeSec * 6.0f) * (1.8f + speakEnergy * 2.8f)
+            else -> sin(animTimeSec * 1.9f) * 0.8f
+        }
+
+        canvas.save()
+        canvas.rotate(headTilt, 0f, dst.top + drawH * 0.25f)
+        canvas.drawBitmap(fullBmp, null, dst, bitmapPaint)
+
+        // Optional Eye & Eyebrow rig overlays positioned precisely on PNG coordinates
+        val showFacialOverlay = layer.useCustomFacialOverlay ||
+            abs(eval.eyeGazeX) > 0.06f ||
+            abs(eval.eyeGazeY) > 0.06f ||
+            abs(eval.eyebrowRaise) > 0.06f ||
+            abs(eval.eyebrowTiltDeg) > 1f ||
+            isBlinking
+
+        if (showFacialOverlay) {
+            val browsBox = clampFaceRect(layer.eyebrowsBox)
+            val eyesBox = clampFaceRect(layer.eyesBox)
+            drawOverlayEyebrows(
+                canvas = canvas,
+                left = dst.left + (browsBox.x - browsBox.w / 2f) * drawW,
+                top = dst.top + (browsBox.y - browsBox.h / 2f) * drawH,
+                right = dst.left + (browsBox.x + browsBox.w / 2f) * drawW,
+                bottom = dst.top + (browsBox.y + browsBox.h / 2f) * drawH,
+                emotion = eval.emotion,
+                eyebrowRaise = eval.eyebrowRaise,
+                eyebrowTiltDeg = eval.eyebrowTiltDeg
+            )
+            drawOverlayEyes(
+                canvas = canvas,
+                left = dst.left + (eyesBox.x - eyesBox.w / 2f) * drawW,
+                top = dst.top + (eyesBox.y - eyesBox.h / 2f) * drawH,
+                right = dst.left + (eyesBox.x + eyesBox.w / 2f) * drawW,
+                bottom = dst.top + (eyesBox.y + eyesBox.h / 2f) * drawH,
+                isBlinking = isBlinking,
+                eyeGazeX = eval.eyeGazeX,
+                eyeGazeY = eval.eyeGazeY,
+                emotion = eval.emotion,
+                drawFullSclera = layer.useCustomFacialOverlay
+            )
+        }
+
+        // Mouth animation inside mouthBox (Custom uploaded viseme PNG or Multi-Viseme Vector)
+        val mBox = clampFaceRect(layer.mouthBox)
+        val mCx = dst.left + mBox.x * drawW
+        val mCy = dst.top + mBox.y * drawH
+        val mW = (mBox.w * drawW).coerceAtLeast(10f)
+        val mH = (mBox.h * drawH).coerceAtLeast(6f)
+        val mouthRect = RectF(mCx - mW / 2f, mCy - mH / 2f, mCx + mW / 2f, mCy + mH / 2f)
+
+        val customMouthPath = layer.customVisemePaths[viseme.name]
+            ?: if (viseme == MouthViseme.NEUTRAL) layer.customVisemePaths[MouthViseme.CLOSED.name] else null
+        val customMouthBmp = customMouthPath?.let { loadFullPngPreserveQuality(context, it) }
+
+        if (customMouthBmp != null) {
+            canvas.drawBitmap(customMouthBmp, null, mouthRect, bitmapPaint)
+        } else if (eval.pose != CharacterPose.SLEEP &&
+            (speakEnergy > 0.03f || viseme != MouthViseme.NEUTRAL || layer.useCustomFacialOverlay)
+        ) {
+            drawProceduralMouthViseme(
+                canvas = canvas,
+                rect = mouthRect,
+                viseme = viseme,
+                speakEnergy = speakEnergy,
+                emotion = eval.emotion,
+                mouthColor = layer.mouthColorHex.toInt()
+            )
+        }
+
+        canvas.restore()
+    }
+
     private fun drawSlicedRig(
+        context: Context?,
         canvas: Canvas,
         sheet: SlicedChromaSheet,
         layer: SpriteCharacterLayer,
+        eval: EvaluatedTransform,
         pose: CharacterPose,
         handPose: ChromaHandPose,
         animTimeSec: Float,
         legPhase: Float,
         speakEnergy: Float,
+        viseme: MouthViseme,
+        isBlinking: Boolean,
         isMoving: Boolean
     ) {
         val torsoH = 166f
@@ -555,15 +790,12 @@ object ChromaToonsSpriteRig {
             )
         }
 
-        // 4. Anatomically Locked Head + Blink + 4-Frame Lip Sync (seated directly on neck oval!)
-        val headBob = when {
+        // 4. Anatomically Locked Head + Blink + Multi-Viseme Lip Sync + Eye/Eyebrow controls
+        val headBob = eval.headTiltDeg + when {
             pose == CharacterPose.TALK || speakEnergy > 0.05f -> sin(animTimeSec * 6.5f) * (2.5f + speakEnergy * 3.5f)
             pose == CharacterPose.STANDING -> sin(animTimeSec * 2.0f) * 0.8f
             else -> sin(animTimeSec * 2.5f) * 1.4f
         }
-        val isBlinking = pose == CharacterPose.SLEEP ||
-            (animTimeSec % 3.2f) > 3.06f ||
-            (speakEnergy > 0.42f && ((animTimeSec * 2.9f) % 4.2f) > 4.04f)
         val headBmp = if (isBlinking) (sheet.headBlink ?: sheet.headOpen) else sheet.headOpen
 
         headBmp?.let { head ->
@@ -578,25 +810,87 @@ object ChromaToonsSpriteRig {
             val dst = RectF(-headW * 0.50f, -headH * 0.84f, headW * 0.50f, headH * 0.16f)
             canvas.drawBitmap(head, null, dst, bitmapPaint)
 
-            if (sheet.mouths.isNotEmpty() && pose != CharacterPose.SLEEP) {
-                val mouthIdx = when {
-                    speakEnergy > 0.55f -> 2.coerceAtMost(sheet.mouths.lastIndex)
-                    speakEnergy > 0.28f -> 3.coerceAtMost(sheet.mouths.lastIndex)
-                    speakEnergy > 0.05f -> 1.coerceAtMost(sheet.mouths.lastIndex)
-                    else -> 0
-                }
-                val mouthBmp = sheet.mouths[mouthIdx]
-                val mAspect = mouthBmp.width.toFloat() / mouthBmp.height.coerceAtLeast(1)
-                val mW = (headW * 0.22f).coerceIn(9f, 15f)
-                val mH = (mW / mAspect).coerceIn(4f, 11f)
-                val mouthCx = dst.left + headW * 0.28f
-                val mouthCy = dst.bottom - headH * 0.23f
-                canvas.drawBitmap(
-                    mouthBmp,
-                    null,
-                    RectF(mouthCx - mW / 2f, mouthCy - mH / 2f, mouthCx + mW / 2f, mouthCy + mH / 2f),
-                    bitmapPaint
+            // Optional Eye Gaze & Eyebrow overlays over sheet head
+            if (layer.useCustomFacialOverlay ||
+                abs(eval.eyeGazeX) > 0.06f ||
+                abs(eval.eyeGazeY) > 0.06f ||
+                abs(eval.eyebrowRaise) > 0.06f ||
+                abs(eval.eyebrowTiltDeg) > 1f
+            ) {
+                val eBox = clampFaceRect(layer.eyesBox)
+                val bBox = clampFaceRect(layer.eyebrowsBox)
+                drawOverlayEyebrows(
+                    canvas = canvas,
+                    left = dst.left + (bBox.x - bBox.w / 2f) * headW,
+                    top = dst.top + (bBox.y - bBox.h / 2f) * headH,
+                    right = dst.left + (bBox.x + bBox.w / 2f) * headW,
+                    bottom = dst.top + (bBox.y + bBox.h / 2f) * headH,
+                    emotion = eval.emotion,
+                    eyebrowRaise = eval.eyebrowRaise,
+                    eyebrowTiltDeg = eval.eyebrowTiltDeg
                 )
+                if (layer.useCustomFacialOverlay || abs(eval.eyeGazeX) > 0.06f || abs(eval.eyeGazeY) > 0.06f) {
+                    drawOverlayEyes(
+                        canvas = canvas,
+                        left = dst.left + (eBox.x - eBox.w / 2f) * headW,
+                        top = dst.top + (eBox.y - eBox.h / 2f) * headH,
+                        right = dst.left + (eBox.x + eBox.w / 2f) * headW,
+                        bottom = dst.top + (eBox.y + eBox.h / 2f) * headH,
+                        isBlinking = isBlinking,
+                        eyeGazeX = eval.eyeGazeX,
+                        eyeGazeY = eval.eyeGazeY,
+                        emotion = eval.emotion,
+                        drawFullSclera = layer.useCustomFacialOverlay
+                    )
+                }
+            }
+
+            if (pose != CharacterPose.SLEEP) {
+                val mBox = clampFaceRect(layer.mouthBox)
+                val mouthCx = dst.left + mBox.x * headW
+                val mouthCy = dst.top + mBox.y * headH
+                val mW = (headW * mBox.w).coerceIn(8f, headW * 0.55f)
+                val mH = (headH * mBox.h).coerceIn(5f, headH * 0.35f)
+                val mouthRect = RectF(mouthCx - mW / 2f, mouthCy - mH / 2f, mouthCx + mW / 2f, mouthCy + mH / 2f)
+
+                val customBmp = (layer.customVisemePaths[viseme.name]
+                    ?: if (viseme == MouthViseme.NEUTRAL) layer.customVisemePaths[MouthViseme.CLOSED.name] else null)
+                    ?.let { loadFullPngPreserveQuality(context, it) }
+
+                if (customBmp != null) {
+                    canvas.drawBitmap(customBmp, null, mouthRect, bitmapPaint)
+                } else if (layer.useCustomFacialOverlay || sheet.mouths.isEmpty()) {
+                    drawProceduralMouthViseme(
+                        canvas = canvas,
+                        rect = mouthRect,
+                        viseme = viseme,
+                        speakEnergy = speakEnergy,
+                        emotion = eval.emotion,
+                        mouthColor = layer.mouthColorHex.toInt()
+                    )
+                } else {
+                    val mouthIdx = when (viseme) {
+                        MouthViseme.WIDE_OPEN, MouthViseme.E_SMILE -> 2.coerceAtMost(sheet.mouths.lastIndex)
+                        MouthViseme.O_ROUND -> 3.coerceAtMost(sheet.mouths.lastIndex)
+                        MouthViseme.SMALL_OPEN, MouthViseme.FV_TEETH -> 1.coerceAtMost(sheet.mouths.lastIndex)
+                        MouthViseme.CLOSED, MouthViseme.NEUTRAL -> when {
+                            speakEnergy > 0.55f -> 2.coerceAtMost(sheet.mouths.lastIndex)
+                            speakEnergy > 0.28f -> 3.coerceAtMost(sheet.mouths.lastIndex)
+                            speakEnergy > 0.05f -> 1.coerceAtMost(sheet.mouths.lastIndex)
+                            else -> 0
+                        }
+                    }
+                    val mouthBmp = sheet.mouths[mouthIdx]
+                    val mAspect = mouthBmp.width.toFloat() / mouthBmp.height.coerceAtLeast(1)
+                    val fitW = (mW * 0.92f).coerceIn(9f, 22f)
+                    val fitH = (fitW / mAspect).coerceIn(4f, 16f)
+                    canvas.drawBitmap(
+                        mouthBmp,
+                        null,
+                        RectF(mouthCx - fitW / 2f, mouthCy - fitH / 2f, mouthCx + fitW / 2f, mouthCy + fitH / 2f),
+                        bitmapPaint
+                    )
+                }
             }
             canvas.restore()
         }
@@ -645,6 +939,172 @@ object ChromaToonsSpriteRig {
             elbowBend = frontElbowBend,
             isSword = handPose == ChromaHandPose.SWORD
         )
+    }
+
+    fun drawProceduralMouthViseme(
+        canvas: Canvas,
+        rect: RectF,
+        viseme: MouthViseme,
+        speakEnergy: Float,
+        emotion: CharacterEmotion,
+        mouthColor: Int
+    ) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val halfW = (rect.width() * 0.48f).coerceAtLeast(4f)
+        val halfH = (rect.height() * 0.48f).coerceAtLeast(2.5f)
+
+        when (viseme) {
+            MouthViseme.CLOSED, MouthViseme.NEUTRAL -> {
+                faceStrokePaint.color = mouthColor
+                faceStrokePaint.strokeWidth = (halfH * 0.55f).coerceIn(1.8f, 3.6f)
+                when (emotion) {
+                    CharacterEmotion.HAPPY -> canvas.drawArc(
+                        RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH),
+                        10f, 160f, false, faceStrokePaint
+                    )
+                    CharacterEmotion.SAD -> canvas.drawArc(
+                        RectF(cx - halfW, cy, cx + halfW, cy + halfH * 1.4f),
+                        195f, 150f, false, faceStrokePaint
+                    )
+                    CharacterEmotion.ANGRY -> canvas.drawLine(cx - halfW, cy + halfH * 0.3f, cx + halfW, cy - halfH * 0.3f, faceStrokePaint)
+                    CharacterEmotion.SURPRISED -> {
+                        faceFillPaint.color = mouthColor
+                        canvas.drawOval(RectF(cx - halfW * 0.45f, cy - halfH * 0.6f, cx + halfW * 0.45f, cy + halfH * 0.8f), faceFillPaint)
+                    }
+                    else -> canvas.drawArc(
+                        RectF(cx - halfW * 0.85f, cy - halfH * 0.4f, cx + halfW * 0.85f, cy + halfH * 0.6f),
+                        15f, 150f, false, faceStrokePaint
+                    )
+                }
+            }
+            MouthViseme.SMALL_OPEN -> {
+                val h = halfH * (0.65f + speakEnergy * 0.35f)
+                faceFillPaint.color = mouthColor
+                canvas.drawOval(RectF(cx - halfW * 0.78f, cy - h, cx + halfW * 0.78f, cy + h), faceFillPaint)
+                faceFillPaint.color = Color.WHITE
+                canvas.drawRect(cx - halfW * 0.48f, cy - h * 0.8f, cx + halfW * 0.48f, cy - h * 0.25f, faceFillPaint)
+            }
+            MouthViseme.WIDE_OPEN -> {
+                val h = halfH * (1.05f + speakEnergy * 0.45f)
+                faceFillPaint.color = mouthColor
+                canvas.drawOval(RectF(cx - halfW, cy - h * 0.75f, cx + halfW, cy + h), faceFillPaint)
+                // Tongue
+                faceFillPaint.color = Color.parseColor("#E85D75")
+                canvas.drawOval(RectF(cx - halfW * 0.52f, cy + h * 0.15f, cx + halfW * 0.52f, cy + h * 0.92f), faceFillPaint)
+                // Upper teeth
+                faceFillPaint.color = Color.WHITE
+                canvas.drawRect(cx - halfW * 0.68f, cy - h * 0.68f, cx + halfW * 0.68f, cy - h * 0.20f, faceFillPaint)
+            }
+            MouthViseme.O_ROUND -> {
+                val rW = halfW * 0.58f
+                val rH = halfH * (0.95f + speakEnergy * 0.30f)
+                faceFillPaint.color = mouthColor
+                canvas.drawOval(RectF(cx - rW, cy - rH, cx + rW, cy + rH), faceFillPaint)
+                faceStrokePaint.color = Color.parseColor("#F4B6C2")
+                faceStrokePaint.strokeWidth = 1.6f
+                canvas.drawOval(RectF(cx - rW, cy - rH, cx + rW, cy + rH), faceStrokePaint)
+            }
+            MouthViseme.E_SMILE -> {
+                val w = halfW * 1.08f
+                val h = halfH * 0.75f
+                faceFillPaint.color = mouthColor
+                canvas.drawRoundRect(RectF(cx - w, cy - h * 0.7f, cx + w, cy + h * 0.8f), h, h, faceFillPaint)
+                faceFillPaint.color = Color.WHITE
+                canvas.drawRect(cx - w * 0.76f, cy - h * 0.55f, cx + w * 0.76f, cy - h * 0.05f, faceFillPaint)
+            }
+            MouthViseme.FV_TEETH -> {
+                val w = halfW * 0.92f
+                val h = halfH * 0.62f
+                faceFillPaint.color = mouthColor
+                canvas.drawRoundRect(RectF(cx - w, cy - h * 0.5f, cx + w, cy + h * 0.7f), h * 0.6f, h * 0.6f, faceFillPaint)
+                faceFillPaint.color = Color.WHITE
+                canvas.drawRect(cx - w * 0.8f, cy - h * 0.45f, cx + w * 0.8f, cy + h * 0.15f, faceFillPaint)
+            }
+        }
+    }
+
+    private fun drawOverlayEyes(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        isBlinking: Boolean,
+        eyeGazeX: Float,
+        eyeGazeY: Float,
+        emotion: CharacterEmotion,
+        drawFullSclera: Boolean
+    ) {
+        val w = (right - left).coerceAtLeast(14f)
+        val h = (bottom - top).coerceAtLeast(6f)
+        val cy = (top + bottom) / 2f
+        val leftX = left + w * 0.28f
+        val rightX = right - w * 0.28f
+        val eyeR = (minOf(w * 0.18f, h * 0.48f)).coerceIn(2.6f, 10f)
+
+        if (isBlinking) {
+            faceStrokePaint.color = Color.parseColor("#211A18")
+            faceStrokePaint.strokeWidth = (eyeR * 0.45f).coerceIn(1.8f, 3.2f)
+            canvas.drawLine(leftX - eyeR, cy, leftX + eyeR, cy, faceStrokePaint)
+            canvas.drawLine(rightX - eyeR, cy, rightX + eyeR, cy, faceStrokePaint)
+            return
+        }
+
+        val scleraR = if (emotion == CharacterEmotion.SURPRISED) eyeR * 1.15f else eyeR
+        if (drawFullSclera) {
+            faceFillPaint.color = Color.WHITE
+            canvas.drawCircle(leftX, cy, scleraR, faceFillPaint)
+            canvas.drawCircle(rightX, cy, scleraR, faceFillPaint)
+            faceStrokePaint.color = Color.parseColor("#2B2320")
+            faceStrokePaint.strokeWidth = 1.2f
+            canvas.drawCircle(leftX, cy, scleraR, faceStrokePaint)
+            canvas.drawCircle(rightX, cy, scleraR, faceStrokePaint)
+        }
+
+        val maxShift = scleraR * 0.42f
+        val gx = eyeGazeX.coerceIn(-1f, 1f) * maxShift
+        val gy = eyeGazeY.coerceIn(-1f, 1f) * maxShift
+        val pupilR = (scleraR * 0.56f).coerceIn(1.8f, 5.5f)
+        faceFillPaint.color = Color.parseColor("#1B1716")
+        canvas.drawCircle(leftX + gx, cy + gy, pupilR, faceFillPaint)
+        canvas.drawCircle(rightX + gx, cy + gy, pupilR, faceFillPaint)
+        faceFillPaint.color = Color.WHITE
+        canvas.drawCircle(leftX + gx - pupilR * 0.3f, cy + gy - pupilR * 0.3f, pupilR * 0.28f, faceFillPaint)
+        canvas.drawCircle(rightX + gx - pupilR * 0.3f, cy + gy - pupilR * 0.3f, pupilR * 0.28f, faceFillPaint)
+    }
+
+    private fun drawOverlayEyebrows(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        emotion: CharacterEmotion,
+        eyebrowRaise: Float,
+        eyebrowTiltDeg: Float
+    ) {
+        val w = (right - left).coerceAtLeast(14f)
+        val h = (bottom - top).coerceAtLeast(4f)
+        val liftOffset = -eyebrowRaise.coerceIn(-0.6f, 1.2f) * (h * 0.9f)
+        val cy = (top + bottom) / 2f + liftOffset
+        val lX1 = left + w * 0.08f
+        val lX2 = left + w * 0.40f
+        val rX1 = right - w * 0.40f
+        val rX2 = right - w * 0.08f
+
+        val tiltDy = sin(eyebrowTiltDeg.coerceIn(-35f, 35f) * PI / 180.0).toFloat() * (w * 0.14f)
+        val emoDelta = when (emotion) {
+            CharacterEmotion.ANGRY -> 3.2f
+            CharacterEmotion.SAD -> -3.0f
+            else -> 0f
+        }
+        val d = tiltDy + emoDelta
+
+        faceStrokePaint.color = Color.parseColor("#241914")
+        faceStrokePaint.strokeWidth = (h * 0.42f).coerceIn(1.8f, 3.8f)
+        canvas.drawLine(lX1, cy - d, lX2, cy + d, faceStrokePaint)
+        canvas.drawLine(rX1, cy + d, rX2, cy - d, faceStrokePaint)
     }
 
     private fun drawArticulatedArm(
